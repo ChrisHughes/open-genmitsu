@@ -4,6 +4,8 @@
 #   make test      build + run host unit tests (mocked HAL — no hardware)
 #   make size      compile the grbl core for Cortex-M3 (-Os) and report flash
 #                  usage vs the 96,256 B vendor-bootloader app slot
+#   make banner    minimal boot+UART test firmware -> build/banner/firmware.bin
+#                  (the artifact a user drops on the SD card as firmware.bin)
 #   make firmware  full target build (requires the GD32 port layer — WIP;
 #                  see docs/spec/10_REBUILD_ARCHITECTURE.md)
 #   make clean
@@ -21,9 +23,11 @@ CC_HOST ?= cc
 ifeq ($(ARM_TC_DIR),)
   CC_ARM ?= arm-none-eabi-gcc
   SZ_ARM ?= arm-none-eabi-size
+  OBJCOPY_ARM ?= arm-none-eabi-objcopy
 else
   CC_ARM ?= $(ARM_TC_DIR)/bin/arm-none-eabi-gcc
   SZ_ARM ?= $(ARM_TC_DIR)/bin/arm-none-eabi-size
+  OBJCOPY_ARM ?= $(ARM_TC_DIR)/bin/arm-none-eabi-objcopy
 endif
 
 SLOT_BYTES := 96256          # app slot 0x08006800..0x0801DFFF (spec 00 §3)
@@ -40,7 +44,7 @@ GRBL_CORE_OBJS := $(addprefix build/size/,$(addsuffix .o,$(GRBL_CORE_PORTABLE)))
 ARM_FLAGS := -mcpu=cortex-m3 -mthumb -Os -std=gnu11 \
              -Ihal/gd32f103/avr_compat -Igrbl
 
-.PHONY: all test size firmware clean
+.PHONY: all test size banner firmware clean
 all: test
 
 # ---- host unit tests (mocked HAL) ----
@@ -64,6 +68,30 @@ size: $(GRBL_CORE_OBJS)
 	@echo "  note: +5 GPIO files (coolant_control limits probe spindle_control system)"
 	@echo "        need the cpu_map.h GPIO-compat layer before they compile (ledger A18)."
 	@echo "  app-slot budget: $(SLOT_BYTES) B  (core only; + port layer + features)"
+
+# ---- banner test firmware (minimal boot+UART; proves the SD flash chain) ----
+BANNER_LDS   := hal/gd32f103/gd32f103_app.ld
+BANNER_BUILD := build/banner
+BANNER_SRCS  := hal/gd32f103/startup_gd32f103.s \
+                hal/gd32f103/system_gd32f103.c \
+                hal/gd32f103/uart_gd32f103.c \
+                test/banner_main.c
+BANNER_FLAGS := -mcpu=cortex-m3 -mthumb -Os -std=gnu11 -g -Ihal/gd32f103
+
+$(BANNER_BUILD)/firmware.elf: $(BANNER_SRCS) $(BANNER_LDS)
+	@mkdir -p $(BANNER_BUILD)
+	$(CC_ARM) $(BANNER_FLAGS) -T$(BANNER_LDS) $(BANNER_SRCS) \
+	  --specs=nano.specs -Wl,--gc-sections -Wl,-Map,$(BANNER_BUILD)/firmware.map \
+	  -Wl,--print-memory-usage -o $@
+	$(OBJCOPY_ARM) -O binary $@ $(BANNER_BUILD)/firmware.bin
+	$(SZ_ARM) $@
+
+banner: $(BANNER_BUILD)/firmware.elf
+	@echo "== banner test firmware =="
+	@echo "  artifact: $(BANNER_BUILD)/firmware.bin  (drop on SD as firmware.bin)"
+	@sz=$$(stat -f%z $(BANNER_BUILD)/firmware.bin 2>/dev/null || echo 0); \
+	echo "  size: $$sz B / $(SLOT_BYTES) B slot"; \
+	if [ "$$sz" -le "$(SLOT_BYTES)" ]; then echo "  FITS app slot"; else echo "  OVER BUDGET"; fi
 
 firmware:
 	@echo "firmware: TODO — requires the GD32 port layer (hal/gd32f103 startup/"

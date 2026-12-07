@@ -1,0 +1,106 @@
+/*
+ * startup_gd32f103.s — vector table + reset handler for GD32F103 (Cortex-M3).
+ *
+ * The linker places .isr_vector at 0x08006800 (app slot start):
+ *   word0 = initial MSP (top of RAM, in SRAM — vendor bootloader check)
+ *   word1 = Reset_Handler (the vendor bootloader jumps here)
+ * Reset_Handler: set MSP, copy .data, zero .bss, SystemInit (clock/VTOR/
+ * SysTick), main, hang. Peripheral IRQ vectors default to Default_Handler
+ * (the banner test enables no interrupts).
+ *
+ * Part of open-genmitsu. GPLv3.
+ */
+    .syntax unified
+    .cpu cortex-m3
+    .thumb
+
+/* ---- Vector table (placed at 0x08006800 by the linker) ---- */
+    .section .isr_vector, "a", %progbits
+    .word _estack                 /* 0x08006800: initial SP */
+    .word Reset_Handler           /* 0x08006804: reset vector */
+    .word NMI_Handler
+    .word HardFault_Handler
+    .word MemManage_Handler
+    .word BusFault_Handler
+    .word UsageFault_Handler
+    .word 0                       /* reserved 4-7 */
+    .word 0
+    .word 0
+    .word 0
+    .word SVC_Handler
+    .word DebugMon_Handler
+    .word 0                       /* reserved */
+    .word PendSV_Handler
+    .word SysTick_Handler
+    /* Peripheral IRQs — all default (banner test uses none). */
+    .rept 42
+    .word Default_Handler
+    .endr
+
+/* ---- Exception aliases -> Default_Handler ---- */
+    .section .text
+    .thumb_func
+    .weak NMI_Handler
+    .thumb_set NMI_Handler, Default_Handler
+    .weak HardFault_Handler
+    .thumb_set HardFault_Handler, Default_Handler
+    .weak MemManage_Handler
+    .thumb_set MemManage_Handler, Default_Handler
+    .weak BusFault_Handler
+    .thumb_set BusFault_Handler, Default_Handler
+    .weak UsageFault_Handler
+    .thumb_set UsageFault_Handler, Default_Handler
+    .weak SVC_Handler
+    .thumb_set SVC_Handler, Default_Handler
+    .weak DebugMon_Handler
+    .thumb_set DebugMon_Handler, Default_Handler
+    .weak PendSV_Handler
+    .thumb_set PendSV_Handler, Default_Handler
+    .weak SysTick_Handler
+    .thumb_set SysTick_Handler, Default_Handler
+
+/* ---- Reset handler ---- */
+    .thumb_func
+    .global Reset_Handler
+Reset_Handler:
+    /* Bootloader sets MSP before jumping; set it explicitly for standalone safety. */
+    LDR   SP, =_estack
+
+    /* Copy .data from flash (LMA = _sidata) to RAM (VMA = _sdata .. _edata). */
+    LDR   r0, =_sidata
+    LDR   r1, =_sdata
+    LDR   r2, =_edata
+    B     .Ldata_check
+.Ldata_copy:
+    LDR   r3, [r0], #4
+    STR   r3, [r1], #4
+.Ldata_check:
+    CMP   r1, r2
+    BCC   .Ldata_copy
+
+    /* Zero .bss (_sbss .. _ebss). */
+    LDR   r1, =_sbss
+    LDR   r2, =_ebss
+    MOVS  r3, #0
+    B     .Lbss_check
+.Lbss_zero:
+    STR   r3, [r1], #4
+.Lbss_check:
+    CMP   r1, r2
+    BCC   .Lbss_zero
+
+    /* Clock + system init (sets VTOR, PLL, SysTick). */
+    BL    SystemInit
+    /* Enter main. */
+    BL    main
+    /* main returned — hang. */
+.Lhang:
+    B     .Lhang
+
+/* ---- Default handler (infinite loop; safe fallback) ---- */
+    .thumb_func
+    .global Default_Handler
+Default_Handler:
+    B     Default_Handler
+
+    .end

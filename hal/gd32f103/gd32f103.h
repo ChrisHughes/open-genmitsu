@@ -1,0 +1,94 @@
+/*
+ * gd32f103.h — GD32F103 (STM32F103-compatible) register definitions for the
+ * open-genmitsu lean port layer. Register/bit values are sourced from the ST
+ * CMSIS STM32F1xx device header (public chip doc), NOT from memory — e.g.
+ * RCC_CFGR_PPRE1_DIV2 = 0x400 and FLASH_ACR latency are bit-position encodings
+ * that are easy to get wrong.
+ *
+ * A10 (ledger): GD32F103 is designed register-compatible with STM32F103 for the
+ * peripherals used here (RCC, FLASH, GPIO, USART, SysTick). Verify against the
+ * GD32F103 user manual if the bench test misbehaves. NOTE for later step/dir +
+ * relay output work: some GD32 parts expose GPIO set/clear as BOP/BC (offsets
+ * 0x10/0x14) rather than STM32's BRR/BSRR — the banner test does not touch them
+ * (USART TX is hardware/AF-driven), but output-pin code must confirm the layout.
+ *
+ * Part of open-genmitsu. GPLv3.
+ */
+#ifndef GD32F103_H
+#define GD32F103_H
+
+#include <stdint.h>
+
+/* ---- Core system control ---- */
+#define SCS_BASE             0xE000E000UL
+#define SysTick_BASE         (SCS_BASE + 0x0010UL)
+#define SCB_BASE             (SCS_BASE + 0x0D00UL)
+#define SCB_VTOR             (*(volatile uint32_t *)(SCB_BASE + 0x08UL))
+
+#define SysTick_CTRL         (*(volatile uint32_t *)(SysTick_BASE + 0x00UL))
+#define SysTick_LOAD         (*(volatile uint32_t *)(SysTick_BASE + 0x04UL))
+#define SysTick_VAL          (*(volatile uint32_t *)(SysTick_BASE + 0x08UL))
+#define SYSTICK_CTRL_ENABLE    (1UL << 0)
+#define SYSTICK_CTRL_TICKINT   (1UL << 1)
+#define SYSTICK_CTRL_CLKSOURCE (1UL << 2)
+#define SYSTICK_CTRL_COUNTFLAG (1UL << 16)
+
+/* ---- RCC (clock control) ---- */
+#define RCC_BASE             0x40021000UL
+#define RCC_CR               (*(volatile uint32_t *)(RCC_BASE + 0x00UL))
+#define RCC_CFGR             (*(volatile uint32_t *)(RCC_BASE + 0x04UL))
+#define RCC_APB2ENR          (*(volatile uint32_t *)(RCC_BASE + 0x18UL))
+#define RCC_APB1ENR          (*(volatile uint32_t *)(RCC_BASE + 0x1CUL))
+
+#define RCC_CR_HSION         (1UL << 0)
+#define RCC_CR_HSIRDY        (1UL << 1)
+#define RCC_CR_HSEON         (1UL << 16)
+#define RCC_CR_HSERDY        (1UL << 17)
+#define RCC_CR_PLLON         (1UL << 24)
+#define RCC_CR_PLLRDY        (1UL << 25)
+
+#define RCC_CFGR_SW_PLL      (0x2UL)          /* SW[1:0]=10: PLL as system clock */
+#define RCC_CFGR_SWS_PLL     (0x8UL)          /* SWS[3:2]=10: PLL used           */
+#define RCC_CFGR_PPRE1_DIV2  (0x400UL)        /* APB1 = HCLK/2 = 36 MHz          */
+#define RCC_CFGR_PPRE2_DIV1  (0x000UL)        /* APB2 = HCLK   = 72 MHz          */
+#define RCC_CFGR_PLLSRC_HSE  (0x1UL << 16)    /* PLL source = HSE                */
+#define RCC_CFGR_PLLMULL9    (0x7UL << 18)    /* PLL multiplier = 9              */
+
+#define RCC_APB2ENR_IOPAEN   (1UL << 2)
+#define RCC_APB2ENR_USART1EN (1UL << 14)
+
+/* ---- FLASH / FMC (wait states) ---- */
+#define FLASH_ACR            (*(volatile uint32_t *)0x40022000UL)
+/* RM0008: LATENCY[2:0] is the binary wait-state count. 72 MHz needs 2 WS = 0b010.
+   (ST CMSIS FLASH_ACR_LATENCY_x are bit masks, NOT wait-state counts — do not
+   use them here.) GD32: confirm 2 WS @72 MHz vs the GD32 UM (ledger A10). */
+#define FLASH_ACR_LATENCY_2WS (0x2UL)
+#define FLASH_ACR_LATENCY_MASK (0x7UL)
+
+/* ---- GPIOA ---- */
+#define GPIOA_BASE           0x40010800UL
+#define GPIOA_CRL            (*(volatile uint32_t *)(GPIOA_BASE + 0x00UL))
+#define GPIOA_CRH            (*(volatile uint32_t *)(GPIOA_BASE + 0x04UL))
+#define GPIOA_IDR            (*(volatile uint32_t *)(GPIOA_BASE + 0x08UL))
+#define GPIOA_ODR            (*(volatile uint32_t *)(GPIOA_BASE + 0x0CUL))
+#define GPIOA_BRR            (*(volatile uint32_t *)(GPIOA_BASE + 0x10UL))
+#define GPIOA_BSRR           (*(volatile uint32_t *)(GPIOA_BASE + 0x14UL))
+
+/* ---- USART1 (APB2) ---- */
+#define USART1_BASE          0x40013800UL
+#define USART1_SR            (*(volatile uint32_t *)(USART1_BASE + 0x00UL))
+#define USART1_DR            (*(volatile uint32_t *)(USART1_BASE + 0x04UL))
+#define USART1_BRR           (*(volatile uint32_t *)(USART1_BASE + 0x08UL))
+#define USART1_CR1           (*(volatile uint32_t *)(USART1_BASE + 0x0CUL))
+
+#define USART_SR_RXNE        (1UL << 5)
+#define USART_SR_TC          (1UL << 6)
+#define USART_SR_TXE         (1UL << 7)
+#define USART_CR1_RE         (1UL << 2)
+#define USART_CR1_TE         (1UL << 3)
+#define USART_CR1_UE         (1UL << 13)
+
+/* Vector table base for this image (app slot behind the vendor bootloader). */
+#define APP_VECTOR_BASE      0x08006800UL
+
+#endif /* GD32F103_H */
