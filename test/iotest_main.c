@@ -17,6 +17,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 
+#include "gd32f103.h"
 #include "gpio_gd32f103.h"
 #include "board_init.h"
 #include "board_config.h"
@@ -38,6 +39,19 @@ static void send_u32(uint32_t v)
   buf[10] = '\0';
   do { buf[--i] = (char)('0' + (v % 10)); v /= 10; } while (v);
   uart1_send_string(&buf[i]);
+}
+
+static void send_hex32(uint32_t v)
+{
+  static const char H[] = "0123456789ABCDEF";
+  char buf[9];
+  int i;
+  uart1_send_string("0x");
+  for (i = 0; i < 8; i++) {
+    buf[7 - i] = H[(v >> (4 * i)) & 0xFUL];
+  }
+  buf[8] = '\0';
+  uart1_send_string(buf);
 }
 
 static void report_pins(void)
@@ -79,6 +93,22 @@ static void selftest_bop_bc(void)
                       : "[selftest] RESULT: FAIL — see lines above (ledger A10)\r\n");
 }
 
+/* Print the AFIO_MAPR readback after the JTAG/SWD release: did the SWJ_CFG write
+   take? PB4 (E-stop) and PA15 (Y-dir) are JTAG pins — if the release did not take,
+   the ES bit stays stuck under NJTRST ownership (internal pull-up -> reads 1) no
+   matter what the button does. Diagnostic for the 2026-12-07 bench report
+   ("ES does not work"); ledger A10. */
+static void report_swj_release(void)
+{
+  uint32_t mapr = AFIO_MAPR;
+  uint32_t swj = (mapr >> 24) & 0x7UL;
+  uart1_send_string("[diag] AFIO_MAPR="); send_hex32(mapr);
+  uart1_send_string(" SWJ_CFG(bits 26:24)="); send_u32(swj);
+  uart1_send_string(swj == 0x3UL
+      ? "  OK (011 = JTAG-DP+SW-DP off; PB4/PA15 free)\r\n"
+      : "  CHECK (expected 011 — release may not have taken; A10)\r\n");
+}
+
 static void poll_rx(void)
 {
   while (uart1_available()) {
@@ -102,6 +132,7 @@ int main(void)
 
   uart1_send_string("\r\n=== open-genmitsu IO test (M1) ===\r\n");
   uart1_send_string("GD32F103 @ 72 MHz | raw pin levels | 'h'=help 'a'=air 's'=selftest\r\n");
+  report_swj_release();
   selftest_bop_bc();
 
   for (;;) {
