@@ -72,8 +72,11 @@ static void selftest_bop_bc(void)
   gpio_clear(P(BOARD_AIR_ASSIST_PORT), BOARD_AIR_ASSIST_PIN);
   bool after_clear = gpio_read(P(BOARD_AIR_ASSIST_PORT), BOARD_AIR_ASSIST_PIN);
   uart1_send_string("  BC clear -> pin reads "); send_bool(after_clear);
-  uart1_send_string(after_clear ? "  OK (0 = clear works)\r\n"
-                                : "  FAIL (1 — BC semantics inverted? ledger A10)\r\n");
+  uart1_send_string(after_clear ? "  FAIL (1 — BC did not clear? ledger A10)\r\n"
+                                : "  OK (0 = clear works)\r\n");
+  uart1_send_string(after_set && !after_clear
+                      ? "[selftest] RESULT: PASS — GD32 BOP/BC layout confirmed (A10)\r\n"
+                      : "[selftest] RESULT: FAIL — see lines above (ledger A10)\r\n");
 }
 
 static void poll_rx(void)
