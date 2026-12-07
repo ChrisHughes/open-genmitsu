@@ -3,6 +3,29 @@
 Measurements backing spec/AGENTS claims (hard rule #1: evidence or it didn't happen).
 Newest first. Each entry: date, method, raw capture, what it proves.
 
+## 2026-12-07 — SWJ release fix CONFIRMED on hardware (15:21:45)
+
+**Capture (owner-run, post-fix image md5 4dda2e04…):**
+
+```
+15:21:45 [diag] RCC_APB2ENR=0x0000401D
+15:21:45 [diag] AFIO_PCF0=0x02000000  SWJ_CFG(26:24)=2  OK (010 = JTAG-DP off; PA15/PB3/PB4 free)
+15:21:45 [diag] PB4 CRL nibble=8  OK   [diag] PC0 CRL nibble=8  OK
+15:21:45 [selftest] RESULT: PASS (BOP/BC confirmed)
+```
+
+**Reading:** the GD32-encoding fix works — `gpio_release_debug_pins()` wrote
+SWJ_CFG=010 (first candidate) and the readback confirmed it took
+(AFIO_PCF0=0x02000000). PA15/PB3/PB4 released; PB4 (E-stop) is now a free
+pull-up input. The earlier enc=2 readback anomaly (14:36 sweep) did not recur —
+the 16× retry-read in the release function covers write-buffering races.
+**Ledger A10: SWJ release now bench-confirmed.**
+
+**Pending:** E-stop functional test — HOLD the button ≥3 s (not a tap; taps can
+alias between the 500 ms samples) and watch `ES` in the pin report. ES→0 while
+held = E-stop solved; ES stuck at 1 through a sustained hold = circuit not
+reaching PB4 (board-level, like PC0). PR/probe remains board-level open.
+
 ## 2026-12-07 — GD32F10x UM (owner-provided) solves the ES/PB4 mystery: STM32 SWJ_CFG=011 is FORBIDDEN on GD32
 
 **Source:** GD32F10x_User_Manual_Rev3.0.pdf (owner-provided public chip doc;
