@@ -3,6 +3,38 @@
 Measurements backing spec/AGENTS claims (hard rule #1: evidence or it didn't happen).
 Newest first. Each entry: date, method, raw capture, what it proves.
 
+## 2026-12-07 — iotest M1 bench run: BOP/BC layout + JTAG release confirmed (12:29:48)
+
+**Method:** SD update of `build/iotest/firmware.bin` (2,352 B) via the stock
+bootloader; initial-serial-traffic capture (`usb_probe.py mon`, /dev/cu.usbserial-10).
+Board powered from **5 V USB only** (main rail off).
+
+**Capture (owner-run, 2026-12-07 12:29:48):**
+
+```
+12:29:48 "GD32F103 @ 72 MHz | raw pin levels | 'h'=help 'a'=air 's'=selftest"
+12:29:48 '[selftest] GD32 BOP(set)/BC(clear) on PA11'
+12:29:48 '  BOP set  -> pin reads 1  OK (1 = set works)'
+12:29:48 '  BC clear -> pin reads 0  FAIL (1 — BC semantics inverted? ledger A10)'
+12:29:49 'X:0 Y:0 Z:0 ES:1 PR:1 AIR:0'
+```
+
+**Reading (verified against source):** the "FAIL" on the BC line is a
+**verdict-string bug in the test firmware, not a hardware failure** —
+`pin reads 0` after a clear is the *correct* result; the ternary in
+`selftest_bop_bc()` was inverted (fixed same session; a PASS/FAIL summary
+line was added). Hardware conclusions: **GD32 BOP (0x10) = write-1-to-SET and
+BC (0x14) = write-1-to-CLEAR confirmed on the live board** (ledger A10, GPIO
+portion), and the AFIO JTAG/SWD pin release + `board_init` pin configuration
+work (pin report streaming; PB4/PC0 sit at their pull-up state).
+
+**Pin states, USB-only power (owner note):** `ES:1` = E-stop healthy (active-low
+NC loop; input circuit unpowered, MCU pull-up wins — owner-confirmed expectation).
+`X:0 Y:0 Z:0` = limits read low at rest on USB-only power — raw observation
+recorded; owner's T3 limit-switch test follows to establish trigger polarity +
+main-rail behavior. `PR:1` probe idle high; `AIR:0` output idle low after the
+self-test (relay off).
+
 ## 2026-12-07 — banner boot text captured on /dev/cu.usbserial-10 (12:09:30)
 
 **Method:** SD update of `build/banner/firmware.bin` (1,156 B) via the stock

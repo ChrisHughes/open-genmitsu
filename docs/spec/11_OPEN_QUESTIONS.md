@@ -35,7 +35,7 @@ rebuild code; each must be resolved or consciously accepted at build time.
 | A7 | Settings page field offsets (which byte = which `$`) | storage interop (out of scope v1) | dump live page after `$$` changes |
 | A8 | Update flag word @0x1F108 semantics | bootloader spec | trace bootloader table consumers |
 | A9 | ~~Two struct copies~~ **RESOLVED via Ubuntu-era disasm (`ghidra_analysis_output11.txt`)**: single modal struct @0x2000054C via two literal aliases (0x08009948 / 0x08009D30) | parser commit path | closed — see `03` §1b |
-| A10 | GD32F103 registers treated as STM32F103-compatible | HAL port | per-bit datasheet check (GD32 UM) |
+| A10 | GD32F103 registers treated as STM32F103-compatible | HAL port | per-bit datasheet check (GD32 UM). **PARTIAL 2026-12-07 (bench):** GPIO BOP(0x10)=set / BC(0x14)=clear layout + AFIO JTAG/SWD release confirmed on the live board (iotest capture, `docs/bench_evidence.md`); 2 WS flash latency @ 72 MHz + USART1 confirmed by the banner boot. Remaining: FMC erase/program, TIM1/TIM2, EXTI as those land |
 | A11 | Bootloader-region behavior from prior session (not re-verified this pass) | `01` | re-run extraction callgraph on bootloader region |
 | A12 | ~~Status chunking benign~~ **RESOLVED 2025-12-06:** Candle (stock-package host) works against the board with chunked reports | host apps | closed |
 | A13 | Panel bus (HC245) data-line map + step/dir pairing (PA4 vs PA15; X/Z second signals on PB1/PB9?) incomplete | stepport + panel drivers | probe round: PB1/PB9/PA0/PA1 during jog; Y direction-flip observation; HC245 lines |
