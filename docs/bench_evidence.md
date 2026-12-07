@@ -3,6 +3,36 @@
 Measurements backing spec/AGENTS claims (hard rule #1: evidence or it didn't happen).
 Newest first. Each entry: date, method, raw capture, what it proves.
 
+## 2026-12-07 — pull + enable results: PR floating (circuit not reaching PC0); ES held high (14:45–14:46)
+
+**Capture (owner-run, PSU on):**
+
+```
+14:45:07 [pull] ES(PB4): PU=1 PD=1  -> pin HELD HIGH (external driver, or NJTRST ownership)
+14:45:07 [pull] PR(PC0): PU=1 PD=0  -> pin FREE + undriven (probe circuit not reaching PC0)
+14:46:02..04 [en] PB1/PB9 all 4 combos: ES=1 PR=1 (no change)
+```
+
+**Reading:**
+
+- **PR (PC0): floating + undriven** — the pin follows our pull config, so the
+  GPIOC read path is proven functional; the probe circuit is not electrically
+  reaching PC0 in this bench setup (variant pin difference, unconnected
+  connector, or dead circuit). Firmware side clean; board-level open.
+- **ES (PB4): held high ignoring our pull-down** — consistent with NJTRST
+  ownership (JTAG internal pull-up; our ODR ignored) OR an external driver
+  holding healthy=1. E-stop presses never changed ES across many attempts
+  (SWJ sweep windows, enable sweep), while the stock fw's E-stop was
+  live-observed working on this board during discovery → prime suspect: PB4
+  still under JTAG ownership because the SWJ_CFG release write was rejected
+  (readback forensics: 0x02000000/0x03000000 don't stick; only bit-24 writes
+  take). GD32 release mechanism = open question (owner web search requested).
+- **PB9/PB1 enable hypothesis: dead** — no ES/PR response in any combination.
+- Next: `p` pin-hunt command (the probe pin may differ on this variant); owner
+  web search for GD32F103 SWJ_CFG/JTAG-release (queries provided); board-level
+  questions: E-stop button + probe connector locations; optional stock-fw A/B
+  E-stop retest.
+
 ## 2026-12-07 — iotest diagnostic round: SWJ writes rejected; ES/PR still stuck (14:34–14:36)
 
 **Method:** SD update of the diagnostic iotest; `mon 90` capture; then `mon 30 j`

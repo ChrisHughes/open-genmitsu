@@ -223,6 +223,29 @@ static void enable_test(void)
   uart1_send_string("[en] sweep done; PB1/PB9 left low\r\n");
 }
 
+/* 'p' — probe/E-stop pin hunt: configure candidate pins as pull-up inputs and
+   report their levels. Run once at rest, then again while holding the probe
+   (and/or E-stop) actuated; a pin whose level flips is the signal. Candidates:
+   PC0 (documented probe pin — baseline), PC1..PC3, PA0, PA1, PB0, PB3 (spec 04
+   unresolved/aux pins). board_init_io() restores the profile config afterwards.
+   Inputs only — safe whatever these pins connect to (no driving). */
+static void pin_hunt(void)
+{
+  static const struct { char port; uint32_t pin; const char *name; } cands[] = {
+    { 'C', 0, "PC0" }, { 'C', 1, "PC1" }, { 'C', 2, "PC2" }, { 'C', 3, "PC3" },
+    { 'A', 0, "PA0" }, { 'A', 1, "PA1" }, { 'B', 0, "PB0" }, { 'B', 3, "PB3" },
+  };
+  uart1_send_string("[hunt] candidate pin levels (PU inputs) — actuate, then run again\r\n");
+  for (unsigned i = 0; i < sizeof(cands) / sizeof(cands[0]); i++) {
+    gpio_configure((gpio_port_t)cands[i].port, cands[i].pin, GPIO_MODE_INPUT_PU);
+    uart1_send_string("[hunt] "); uart1_send_string(cands[i].name);
+    uart1_send_string("="); send_bool(gpio_read((gpio_port_t)cands[i].port, cands[i].pin));
+    uart1_send_string("\r\n");
+  }
+  board_init_io();   /* restore profile config (outputs idle-low, etc.) */
+  uart1_send_string("[hunt] done; board_init config restored\r\n");
+}
+
 static void poll_rx(void)
 {
   while (uart1_available()) {
@@ -235,6 +258,8 @@ static void poll_rx(void)
       selftest_bop_bc();
     } else if (c == 'j') {
       sweep_swj();
+    } else if (c == 'p') {
+      pin_hunt();
     } else if (c == 'u') {
       pull_test();
     } else if (c == 'x') {
@@ -250,7 +275,7 @@ static void poll_rx(void)
       AIRCR = AIRCR_VECTKEY | AIRCR_SYSRESETREQ;
       for (;;) { /* not reached — the reset takes effect within cycles */ }
     } else if (c == 'h') {
-      uart1_send_string("[help] 'a' air | 's' self-test | 'j' SWJ sweep | 'u' pull test | 'x' enable sweep | 'r' reset | 500 ms pin report\r\n");
+      uart1_send_string("[help] 'a' air | 's' self-test | 'j' SWJ | 'u' pull | 'x' enable | 'p' pin hunt | 'r' reset | 500 ms pin report\r\n");
     }
   }
 }
@@ -261,7 +286,7 @@ int main(void)
   board_init_io();
 
   uart1_send_string("\r\n=== open-genmitsu IO test (M1) ===\r\n");
-  uart1_send_string("GD32F103 @ 72 MHz | raw pin levels | 'h'=help 'a'=air 's'=selftest 'j'=swj 'u'=pull 'x'=enable 'r'=reset\r\n");
+  uart1_send_string("GD32F103 @ 72 MHz | raw pin levels | 'h'=help 'a'=air 's'=selftest 'j'=swj 'u'=pull 'x'=enable 'p'=hunt 'r'=reset\r\n");
   report_boot_diagnostics();
   selftest_bop_bc();
 
