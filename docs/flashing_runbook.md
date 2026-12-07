@@ -28,6 +28,12 @@ vendor bootloader installs it (reset-vector sanity only — **no integrity check
 build side must guarantee correctness), then deletes the file. Self-healing: an
 interrupted update retries from SD on next boot.
 
+**Boot verification without a reset button:** the board has no reset button and the
+CH340's DTR/RTS are unpopulated (no auto-reset, `docs/spec/00` §7). The bootloader
+**jumps to the app immediately after writing**, so the new firmware's boot output
+appears on USART1 right away — capture the initial serial traffic after an update as
+the boot-verification signal (`usb_probe.py mon`, see step 3 below).
+
 ## Brick-avoidance rules
 
 1. **Back up first** (Path B full read) before any write — golden image = exact working state.
@@ -55,8 +61,10 @@ python3 tools/bench/usb_probe.py probe             # $$ / status respond = alive
 
 # 3. Prove Path A (SD update)  [needs offline controller]
 # app-region image = bytes [0x6800:] of the backup -> SD root as firmware.bin (FAT16/32)
-# insert in panel, reset -> "Update completed" -> boots:
-python3 tools/bench/usb_probe.py probe
+# start the capture FIRST (no reset button: boot output = initial traffic after update),
+# then insert in panel + reset -> "Update completed" -> bootloader jumps to app:
+python3 tools/bench/usb_probe.py mon 60    # expect boot banner / first serial traffic
+python3 tools/bench/usb_probe.py probe     # $$ / status respond = alive
 
 # 4. Successive-update stability: repeat step 3 (or Path B app writes) 2–3x.
 
@@ -76,6 +84,7 @@ stm32flash -b 57600 -w /secure/path/stock_backup.bin -v $PORT
 - [ ] Full backup + CRC + read-back compare → golden image saved outside repo
 - [ ] Path B write+verify restores stock → boots
 - [ ] Path A SD update installs a test image → boots (if panel available)
+- [ ] Boot banner observed on initial serial traffic after Path A update (no reset button; the SD-update jump-to-app is the boot-verification signal)
 - [ ] Successive updates stable (3×)
 - [ ] Recovery drill: corrupt app → "No System!" → recover → boots
 - [ ] Settings survive an SD update (`$$` diff before/after) — closes ledger A17
