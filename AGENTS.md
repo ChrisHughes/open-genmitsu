@@ -9,14 +9,22 @@ Genmitsu 3018-ProVer-V2 CNC controller firmware (GD32F103, "Grbl for ARM32" V3.2
 ## Phase
 
 Discovery/spec phase is **complete** — the spec set lives in `docs/spec/` (00–14 +
-README; open questions + assumptions ledger A1–A14 in `docs/spec/11_OPEN_QUESTIONS.md`).
-Build phase is starting. **Open decision D-3 — base platform:** spec `12` chose
-vendored gnea/grbl@bfb67f0 (D-2); a 2026-12-06 investigation of grblHAL recommends
-switching to **grblHAL** as the base (findings below). Until D-3 is confirmed, do not
-vendor either base. Next task after D-3: scaffolding per
-`docs/spec/14_SCAFFOLDING_PRIMER.md` (adapted to the chosen base).
+README; open questions + assumptions ledger A1–A18 in `docs/spec/11_OPEN_QUESTIONS.md`).
+**Decision D-3 is resolved: option A — lean firmware on gnea/grbl 1.1h, with grblHAL
+as architectural reference** (grblHAL does not fit the 96 KB app slot on the confirmed
+128 KB GD32F103CBT6 — see below + `docs/spike_grblhal_size.md`).
 
-## Base platform — investigation findings (D-3 pending, 2026-12-06)
+**Build phase — v1 foundation committed** (lean, host-only baseline per the phased
+plan): grbl 1.1h vendored unmodified, board profile, air-assist relay feature + 18
+host unit tests, AVR-compat shims, project-local toolchain + Makefile (`make test` /
+`make size`). **Next milestone:** the `cpu_map.h` GPIO-compat layer (compile the 5
+AVR-coupled core files, ledger A18) → exact full-core size → GD32 port layer
+(startup/linker/clock/GPIO/UART/TIM/flash + serial/stepper/eeprom/main replacements)
+→ features → first `firmware.bin`. v1 scope = core + GD32 HAL + board profile +
+relay/M4 + laser/M7 + basic M6 + SD-update image + host serial + unit-test/sim
+harness; panel UI / SD-run / hostlink = v2; rich ATC touch-off = v3.
+
+## Base platform — investigation + decision (D-3 resolved: option A, 2026-12-06)
 
 Public-source investigation (no vendor material consulted) found grblHAL the
 lower-friction base:
@@ -55,7 +63,15 @@ lower-friction base:
 | Path | What |
 |---|---|
 | `docs/spec/` | the clean-room functional spec (00–14 + README index). Read `README.md` first. This is the contract for the build. |
+| `docs/spike_grblhal_size.md` | grblHAL flash-budget spike + D-3 evidence/decision. |
+| `grbl/` | vendored gnea/grbl 1.1h @ `bfb67f0`, **unmodified** (NO-EDIT; see `grbl/PROVENANCE.md`). |
+| `hal/gd32f103/` | GD32F103 HAL: `avr_compat/` shims (so vendored `grbl.h` compiles for ARM); startup/clock/gpio/uart/tim/flash land here. |
+| `hal/board/3018_prover_v2/` | board profile: `board_config.h` capability flags + pin map (spec `04`). |
+| `features/` | hardware-agnostic feature modules: `air_assist.{c,h}` (relay/M4 mapping, mockable seam). |
+| `test/host/` | host unit tests (mocked HAL). Run via `make test`. |
 | `tools/bench/` | stdlib-only live-bench tooling: `usb_probe.py` (probe/pins/mon/send), `bench_seq.py` (one-shot jog/home diagnostic). |
+| `tools/setup-toolchain.sh` | fetches the project-local Arm GNU Toolchain (with newlib) into gitignored `toolchain/`. |
+| `Makefile` | `test` (host), `size` (ARM core probe), `firmware` (TODO). Auto-detects `toolchain/`. |
 | `AGENTS.md` | this file. |
 
 The **investigation workspace** (Ghidra project, firmware dump, vendor artifacts,
