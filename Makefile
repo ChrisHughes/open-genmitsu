@@ -12,9 +12,19 @@
 # surface (main/serial/stepper/eeprom) is replaced by hal/ + drivers/ +
 # features/ and the vendored AVR originals are excluded from the build.
 
+# --- toolchains ---
+# Project-local Arm GNU Toolchain (tools/setup-toolchain.sh -> toolchain/) takes
+# precedence; fall back to PATH. The PATH fallback only works with a complete
+# toolchain (newlib required) — homebrew's arm-none-eabi-gcc lacks newlib.
+ARM_TC_DIR := $(firstword $(wildcard toolchain/arm-gnu-toolchain-*))
 CC_HOST ?= cc
-CC_ARM  ?= arm-none-eabi-gcc
-SZ_ARM  ?= arm-none-eabi-size
+ifeq ($(ARM_TC_DIR),)
+  CC_ARM ?= arm-none-eabi-gcc
+  SZ_ARM ?= arm-none-eabi-size
+else
+  CC_ARM ?= $(ARM_TC_DIR)/bin/arm-none-eabi-gcc
+  SZ_ARM ?= $(ARM_TC_DIR)/bin/arm-none-eabi-size
+endif
 
 SLOT_BYTES := 96256          # app slot 0x08006800..0x0801DFFF (spec 00 §3)
 
@@ -50,10 +60,10 @@ build/size/%.o: grbl/%.c
 
 size: $(GRBL_CORE_OBJS)
 	@echo "== grbl 1.1h portable core compiled for Cortex-M3 (-Os) =="
-	@$(SZ_ARM) $(GRBL_CORE_OBJS) | tail -1
-	@echo "note: +5 GPIO files (coolant_control limits probe spindle_control system)"
-	@echo "      need the cpu_map.h GPIO-compat layer before they compile."
-	@echo "app-slot budget: $(SLOT_BYTES) B  (core only; + port layer + features)"
+	@$(SZ_ARM) $(GRBL_CORE_OBJS) | awk 'NR>1 && $$1~/^[0-9]+$$/{t+=$$1;d+=$$2;b+=$$3} END{print "  portable core text+data: " (t+d) " B  (+" b " B .bss RAM)"}'
+	@echo "  note: +5 GPIO files (coolant_control limits probe spindle_control system)"
+	@echo "        need the cpu_map.h GPIO-compat layer before they compile (ledger A18)."
+	@echo "  app-slot budget: $(SLOT_BYTES) B  (core only; + port layer + features)"
 
 firmware:
 	@echo "firmware: TODO — requires the GD32 port layer (hal/gd32f103 startup/"

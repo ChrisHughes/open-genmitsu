@@ -14,6 +14,9 @@ out/
 .cache/
 compile_commands.json
 
+# Project-local ARM toolchain (fetched by tools/setup-toolchain.sh; auto-detected by the Makefile)
+toolchain/
+
 # Editors / IDE
 .vscode/
 .idea/
