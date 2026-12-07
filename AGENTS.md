@@ -14,15 +14,20 @@ README; open questions + assumptions ledger A1–A18 in `docs/spec/11_OPEN_QUEST
 as architectural reference** (grblHAL does not fit the 96 KB app slot on the confirmed
 128 KB GD32F103CBT6 — see below + `docs/spike_grblhal_size.md`).
 
-**Build phase — v1 foundation committed** (lean, host-only baseline per the phased
-plan): grbl 1.1h vendored unmodified, board profile, air-assist relay feature + 18
-host unit tests, AVR-compat shims, project-local toolchain + Makefile (`make test` /
-`make size`). **Next milestone:** the `cpu_map.h` GPIO-compat layer (compile the 5
-AVR-coupled core files, ledger A18) → exact full-core size → GD32 port layer
-(startup/linker/clock/GPIO/UART/TIM/flash + serial/stepper/eeprom/main replacements)
-→ features → first `firmware.bin`. v1 scope = core + GD32 HAL + board profile +
-relay/M4 + laser/M7 + basic M6 + SD-update image + host serial + unit-test/sim
-harness; panel UI / SD-run / hostlink = v2; rich ATC touch-off = v3.
+**Build phase — in progress.** v1 foundation committed (lean, host-only baseline):
+grbl 1.1h vendored unmodified, board profile, air-assist relay feature + 18 host
+unit tests, AVR-compat shims, project-local toolchain + Makefile (`make test` /
+`size` / `banner`). **Port-layer first cut landed** (`hal/gd32f103/`: register
+header sourced from ST CMSIS, startup/vector-table, linker @0x6800, SystemInit
+clock HSE→PLL 72 MHz with HSI fallback, USART1) + a **banner test firmware**
+(`make banner` → 1,156 B). The user flashed it over SD — **the stock bootloader's
+SD update chain is proven with our own image** (banner-on-serial boot validation
+pending). **Next:** full port layer (stepper timer-ISR, serial, flash settings
+backend) + the `cpu_map.h` GPIO-compat layer for grbl's 5 AVR-coupled core files
+(A18) + spindle_control replacement (A19) → grbl integration → v1 features.
+v1 scope = core + GD32 HAL + board profile + relay/M4 + laser/M7 + basic M6 +
+SD-update image + host serial + unit-test/sim harness; panel UI / SD-run /
+hostlink = v2; rich ATC touch-off = v3.
 
 ## Base platform — investigation + decision (D-3 resolved: option A, 2026-12-06)
 
@@ -71,7 +76,9 @@ lower-friction base:
 | `test/host/` | host unit tests (mocked HAL). Run via `make test`. |
 | `tools/bench/` | stdlib-only live-bench tooling: `usb_probe.py` (probe/pins/mon/send), `bench_seq.py` (one-shot jog/home diagnostic). |
 | `tools/setup-toolchain.sh` | fetches the project-local Arm GNU Toolchain (with newlib) into gitignored `toolchain/`. |
-| `Makefile` | `test` (host), `size` (ARM core probe), `firmware` (TODO). Auto-detects `toolchain/`. |
+| `Makefile` | `test` (host), `size` (ARM core probe), `banner` (boot+UART test firmware), `firmware` (WIP). Auto-detects `toolchain/`. |
+| `README.md` | Public-facing project intro: goals, the 96 KB constraint, architecture, build, flashing. |
+| `docs/flashing_runbook.md` | Flash / recovery procedure + brick-avoidance rules. |
 | `AGENTS.md` | this file. |
 
 The **investigation workspace** (Ghidra project, firmware dump, vendor artifacts,
@@ -81,6 +88,33 @@ own code, and our cite-backed specs (carry manifest: `docs/spec/14` §5). Specs 
 *reference* investigation-workspace artifacts by path; those references are
 documentation, not something to open from here.
 
+## Build & tooling
+
+- **Toolchain:** `./tools/setup-toolchain.sh` fetches the Arm GNU Toolchain 14.3
+  (with newlib) into gitignored `toolchain/`; the Makefile auto-detects it.
+  Homebrew's `arm-none-eabi-gcc` lacks newlib (no `stdint.h`/libc) and cannot build
+  firmware.
+- **Make targets:** `make test` (host unit tests, mocked HAL), `make size` (grbl
+  core ARM size probe), `make banner` (minimal boot+UART test firmware →
+  `build/banner/firmware.bin`), `make firmware` (full build — WIP), `make clean`.
+- **Flashing:** SD path (stock bootloader) + ROM-bootloader recovery — see
+  `docs/flashing_runbook.md`. The banner image is verified against every
+  vendor-bootloader constraint (SP in SRAM, reset top-byte `0x08`, thumb bit,
+  in-slot, size ≤ 96,256 B) before it goes to the bench.
+
+## Capacity budget (the defining constraint)
+
+- **App slot = 96,256 B** (`0x08006800–0x0801DFFF`) behind the vendor bootloader;
+  the image must fit here to stay SD-installable on stock units.
+- **grblHAL does not fit** (169 KB core / 193 KB with SD — `docs/spike_grblhal_size.md`).
+- **Lean base:** grbl 1.1h portable core = 13,879 B (-Os); plus the 5 AVR-coupled
+  GPIO files (need `cpu_map.h` compat — A18), spindle_control (A19), the port layer,
+  and features. Banner test image = 1,156 B. Tracked via `make size`; v1 target is a
+  comfortable fit well under 96 KB (core + HAL + relay/laser/M6 + host serial; no
+  SD/FAT in v1).
+- **RAM = 20 KB** (banner image uses ~3 KB). grblHAL's sd variant wanted 88–89% —
+  a second reason lean wins.
+
 ## How to work here
 
 - Live bench: `python3 tools/bench/usb_probe.py probe|pins|mon|send ...`
@@ -88,8 +122,9 @@ documentation, not something to open from here.
   `bench_seq.py` = one-shot jog/home diagnostic. Motion-safety hard rule applies.
 - Reverse-engineering / Ghidra analysis stays in the investigation workspace, never
   inside this repo.
-- Firmware builds: TBD after D-3 (arm-none-eabi-gcc + cmake already installed via
-  brew; grblHAL Simulator builds with plain `cmake .. && make` on macOS).
+- Firmware builds: `./tools/setup-toolchain.sh` once, then `make test` / `make size` /
+  `make banner` (see Build & tooling above + README.md). The Makefile auto-detects
+  the project-local `toolchain/`.
 
 ## Hard rules
 
@@ -98,7 +133,6 @@ documentation, not something to open from here.
 2. **Clean-room**: the rebuild repo contains upstream grbl + our code only; no vendor
    decompiled listings; no "Genmitsu" in the project name. The carry manifest (what
    crosses into the scaffold repo vs. stays here) is `spec/14_SCAFFOLDING_PRIMER.md` §5.
-   decompiled listings; no "Genmitsu" in the project name.
 3. **Live hardware safety**: never send motion commands (`$J`, `$H`, G-code) to a
    connected machine without explicit user go-ahead; the E-stop loop is real and the
    machine is physical. Read-only (`?`, `$$`, `mon`) is safe.
@@ -121,8 +155,13 @@ documentation, not something to open from here.
   protocol (A5, out of scope v1), settings-page offsets (A7), GD32 register compat (A10).
 - Bench facts: board currently Idle; Z inverted in operator's Candle; optos encapsulated
   (no visual step/dir LEDs); PA4/PA15 fine-pitch — do not probe energized.
-- 2026-12-06: repo initialized (`open-genmitsu/`); spec set + bench tooling imported,
-  AGENTS.md adapted to this layout. Base platform decision D-3 pending (grblHAL
-  recommended — see findings above). Confirm GD32F103 part marking (64K/128K/256K):
-  the flash dump covers exactly 128 KB, but a larger part would change the storage/
-  bootloader strategy (ledger row to be added to `docs/spec/11`).
+- 2026-12-06/07: repo initialized; spec + bench tooling imported. **D-3 resolved
+  (option A — lean on gnea/grbl 1.1h)** after the grblHAL size spike + chip
+  confirmation (GD32F103CBT6 = 128 KB/20 KB, ledger A15). v1 foundation committed
+  (vendored grbl, board profile, air-assist relay + 18 host tests, AVR-compat
+  shims, project-local toolchain, Makefile). **Port-layer first cut landed**
+  (`hal/gd32f103/`) + banner test firmware; **user flashed it over SD — the stock
+  bootloader's SD update chain is proven with our own image** (banner-on-serial boot
+  validation pending). See README.md, docs/spike_grblhal_size.md,
+  docs/flashing_runbook.md. Open structural question: grbl is vendored in-tree;
+  consider a submodule pinned at `bfb67f0` (cleaner for an unmodified dep).
