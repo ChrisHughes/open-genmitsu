@@ -1,0 +1,153 @@
+Direction convention (live, 2025-12-06): **Z− = down toward workpiece**; the Z limit
+switch is at the top of travel, so a Z+ jog of 2 mm latched it. After moving the head
+−6 mm the `Pn:Z` bit cleared and the machine returned to Idle. Final bench position
+after the session: MPos 2, 2, −4.
+# 04 — Pinout / GPIO Map
+
+> GD32F103C8T6-equivalent pin usage. **[VENDOR]** facts from board photos + binary
+> evidence; **[TBD]** rows are filled from `xrefs_periph.txt` / `decompiled_all.txt` in
+> the next pass (Q2).
+
+## 1. Confirmed pins
+
+| Pin | Function | Evidence |
+|---|---|---|
+| **PA11** | Air-assist / pump relay driver (M3/M4 spindle bits energize it) | photo `IMG_2009.png` (header→MOSFET→transistor→opto→PA11) + `05_SPINDLE_TIMERS.md` |
+| **PA11/PA12** | repurposed as USB D-/D+ when USB serial mode active | board photo (BOOT0 wire soldered; USB pads) **[TBD exact]** |
+| USART1 TX/RX | CH340 USB-serial + control header | `SD_FLASHING_GUIDE.md`, board photo |
+| BOOT0 | manual bootloader entry (soldered wire) | board photo |
+
+## 2. Decoded provisional map (2025-12-06, from GPIO-writer call sites)
+
+Descriptor encoding (decoded from `FUN_080077E8`): word0 = pin mask, config byte
+`0x10|w1=3` = output PP 50 MHz, `0x18|w1=3` = AF push-pull 50 MHz, `0x48` = input
+pull-up (side-effect ODR=1), `0x28` = input pull-down (ODR=0).
+
+| Pin | Config | Function | Evidence (init site) | Confidence |
+|---|---|---|---|---|
+| PA8 | AF-PP 50 M | **spindle PWM — TIM1_CH1** | `FUN_08012F??` @decomp 14198; TIM1 (0x40012C00) + **CCR1 0x40012C34** written by app (literals @0x08012F24, 0x08008538/8984) | high |
+| PA9 | AF-PP 50 M | USART1 TX (CH340) | `FUN_0800B780` mask 0x200 | high |
+| PA10 | AF-PP 50 M | USART1 RX (CH340) | `FUN_0800B780` mask 0x400 | high |
+| PA11 | output PP | **air assist / pump relay** (stock M3/M4+M8 coupled) | `FUN_0800936A` mask 0x800 cfg 0x10; `FUN_0800935C` clears; `FUN_080093B6` reads | high |
+| PA2/PA3/PA4/PA15 | output PP | **step/dir pin candidates** (stepper GPIO init) | `FUN_0801350A` masks 0x8000, 0x001c | med (table runtime-built) |
+| PB1 | output PP | aux output candidate (buzzer/relay?) | `FUN_08015544` mask 0x0002 | low |
+| PB3 | input pull-up | aux input, edge-detect `FUN_0800D204` (door? unused?) | `FUN_0800D1D8` mask 0x0008 | low |
+| PB6/7/8 | input pull-up ×3 | **limit X/Y/Z** — confirmed in §3 | `FUN_0800A934` mask 0x01C0 | high |
+| PB9 | output PP | aux output (2nd CS? power?) | `FUN_0801473C` mask 0x1200 | low |
+| PB10 | AF-PP 50 M | USART3 TX (panel/wireless header) | `FUN_0801852A` mask 0x400 | high |
+| PB11 | input pull-up | USART3 RX | `FUN_0801852A` mask 0x800 | high |
+| PB12 | output PP | **SD card CS** (toggled in `FUN_08014768`) | `FUN_0801473C`/`FUN_08014768` | high |
+| PB13 | AF-PP | **SPI2 SCK** | `FUN_080146??` @15708 mask 0xA000 | high |
+| PB14 | input pull-up | **SPI2 MISO** | @15713 mask 0x4000 | high |
+| PB15 | AF-PP | **SPI2 MOSI** | @15708 mask 0xA000 | high |
+| PB0 | input (no pull) | unknown (near SPI init `FUN_0800AD48`) | @8531 mask 0x0001 | low |
+
+## 3. Safety inputs — **resolved 2025-12-06 (binary + live)**
+
+| Pin | Function | Evidence |
+|---|---|---|
+| **PB4** | **E-stop**, NC active-low | both E-stop checks call `FUN_0800790E(GPIOB, 4)` → 0 ⇒ `[MSG:Estop is activated!]` spam + alarm (live-observed); slots 0x0800B55C/0x0800FF30 = 0x40010C00 |
+| **PB6/PB7/PB8** | **limit X/Y/Z** (pull-up inputs, invert `$5=1`) | `FUN_0800A96E` reads GPIOB IDR, XOR `0x1C0`, remaps via rodata table @0x0801AA0E = {0x40,0x80,0x100} ⇒ bit0/1/2 = PB6/PB7/PB8; hard-limit handler `FUN_0800A9B0` |
+| **PC0** | **probe** input | `FUN_08014142` reads GPIOC (0x40011000) IDR bit 0 |
+
+Live notes: vendor status reports **never include `Pn:`** (fields MPos/FS/WCO/Ov only,
+chunked over serial) — limits cannot be observed over USB; E-stop loop open ⇒ constant
+`[MSG:Estop is activated!]` spam until PB4 is satisfied; `$X` clears once satisfied.
+
+Corroboration (Ubuntu-era disasm, `ghidra_analysis_output11.txt` @0x0800a94a): raw
+descriptor `{mask 0x01C0, w1 0x03, cfg 0x48}` → GPIOB pins 6/7/8 pull-up inputs,
+independent of our decode; `output6.txt` confirms the PA11 setter cluster
+(FUN_080093b0/940a/9422 ±0x800 ops).
+
+## 4b. Board traces (user probe, 2025-12-06)
+
+| Pin | Trace | Interpretation |
+|---|---|---|
+| PA2 | 6N137 opto → X stepper-driver gate | **X step** (high-speed opto = pulse line) |
+| PA3 | NC on outer layers (multi-layer board; user re-probing) | **software-defined as output** (init mask 0x001C = PA2+PA3+PA4 PP) ⇒ likely inner-layer via; keep probing |
+| PA4 | 817 opto → Y stepper driver | Y signal (step **or** dir; 817 = low speed) |
+| PA5 | 817 opto → Z stepper driver | Z signal (step or dir) |
+| PA6 | HC245 octal transceiver **OE** | offline-controller bus enable |
+| PA7 | HC245 **A1** | offline-controller bus data line |
+| PA15 | SOT-23 "Y1" transistor → opto → Y driver | second Y signal (dir or step) |
+
+Consequences: **Y owns two opto signals (PA4+PA15 = step+dir)**; X and Z own one each
+among the seven ⇒ the remaining X/Z signals live outside this set (candidates: PB1/PB9,
+or the HC245 panel-bus lines). PA6/PA7 prove the **offline panel hangs on an HC245
+bus**, not solely on USART3 (see `06` §3c). Pending: probe PB1/PB9/PA0/PA1 during
+jog, and observe PA4 vs PA15 behavior during a Y direction change (dir toggles on
+direction flip; step pulses during moves).
+
+PA3 clue (2025-12-06): PA3 is configured as a PP output but is **never touched by the
+BSRR/BCR helpers** (`FUN_08007942/7946`) — it is only reachable through the TIM2
+pin-table path, i.e. the software treats it as an axis step/dir signal while the board
+shows it NC. Most plausible: this firmware is **shared across 3018 variants** and PA3
+carries a function (enable/relay/extra axis) on other variants, or an inner-layer
+route exists. The opto-LED test below settles it empirically.
+
+**Opto-LED tie-breaker (no stepper knowledge needed):** during a jog of one axis, the
+*step*-line opto LED **flashes** (pulses); the *dir*-line opto LED only **changes
+state when the move direction flips** and is otherwise steady. Watch each opto's LED
+while jogging X, then Y (compare PA4 vs PA15), then Z; repeat Y with a +then− move to
+see the dir line flip.
+
+## 4c. Function→pin elimination table (2025-12-06)
+
+| Function | Pin(s) | Status |
+|---|---|---|
+| X step | PA2 | traced (6N137→X driver) |
+| X dir | **unresolved** (PB1/PB9/PA0/PA1 candidates) | T1 test |
+| Y step / Y dir | PA4 / PA15 (order unresolved) | T1 test (fine-pitch: no probing) |
+| Z step / Z dir | PA5 / **unresolved** | T1 test |
+| Spindle/laser PWM | PA8 (TIM1_CH1) | resolved |
+| Air assist | PA11 | resolved |
+| Limits X/Y/Z | PB6/PB7/PB8 | resolved |
+| E-stop | PB4 | resolved |
+| Probe | PC0 | resolved |
+| USB serial (CH340) | PA9/PA10 (USART1 115200) | resolved |
+| Wifi header / UART2 peer | PB10/PB11 (USART3 9600) | resolved |
+| SD (SPI2) | PB12–PB15 | resolved |
+| Offline panel bus | PA6 (HC245 OE), PA7 (A1) + unmapped HC245 lines | partial |
+| **MPG pendant** | **none in firmware** (no MPG/pendant/encoder strings, no EXTI IRQs) | stock unsupported; rebuild decision |
+| PA3 | **eliminated** — software drives it (PP output in mask 0x1C) but board shows 100 % no-continuity ⇒ variant-shared fw artifact | closed |
+
+All configured outputs accounted for ⇒ no function remains for PA3 on this board.
+
+Remaining: the TIM2 ISR walks a runtime-built pin table (`DAT_08013384/88` RAM
+pointers) to drive step/dir; the *contents* are written by an init path not yet fully
+traced (candidates above). Limits/E-stop/probe are closed; step/dir axis order is the
+open half of Q2 (jog-per-axis observation closes it).
+
+## 4. Confirmed by decompilation (2025-12-05)
+
+| Pins | Function | Evidence |
+|---|---|---|
+| **PB10** | USART3 TX | `FUN_0801852A`: GPIOB descriptor mask `0x400` + config byte 0x18 |
+| **PB11** | USART3 RX | `FUN_0801852A`: mask `0x800` + config byte 0x48; RXNEIE + NVIC IRQ 39; ISR `FUN_080184F0` → 32 B ring |
+
+Step/dir/limit pins are driven through **descriptor tables** resolved at runtime from
+`DAT_08013384` (8 B/axis) and `DAT_08013388` (0x14 B/axis: pin mask, dir-XOR mask @+0x10,
+shift @+5) by the TIM2 ISR `FUN_0801305C`. The tables live in `.data`/rodata; resolving
+their initializer values is the remaining step for the full pin map (Q2).
+
+## 5. Method to complete (remaining)
+
+Live bench (2025-12-06, `analysis/bench_seq.py`): `$J=G91{X,Y,Z}5F600` all ack `ok`
+and advance MPos per axis ✔. `$H` homing → **ALARM:9 + board reset** (homing-fail on
+this bench; suspect 24 V rail sag under stepper load or limit wiring) — homing not
+usable for pin mapping here. Axis order (letter→motor) awaits operator observation of
+the jog sequence; step/dir MCU pins remain the candidate set above.
+
+Live bench on the **real controller** (2025-12-06, 1 mm @300 mm/min jogs, operator
+observing): **X = gantry, Y = table, Z = router** — axis letters match physical axes.
+`Pn:` appears in the status report **only when a limit is active** (else omitted).
+**Anomaly:** Z+ jog of 2 mm triggered the Z limit (`Pn:Z`, ALARM:3) ⇒ the Z limit
+switch sits at the **top** of travel, while `$23` bit2=0 makes Z home **down** —
+vendor homing direction contradicts the installed switch (matches ALARM:9 homing
+fails). Rebuild must make homing direction + switch placement configurable and
+consistent (see `10` §4b).
+
+1. Dump `.data` init values for `DAT_08013384/88/8C` (needs linker map; can locate by
+   scanning image for self-referential pointer tables in rodata).
+2. Cross-check with PCB silkscreen photos.
+3. Record final table here with per-pin cite.
