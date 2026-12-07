@@ -87,7 +87,11 @@ lower-friction base:
 
 The **investigation workspace** (Ghidra project, firmware dump, vendor artifacts,
 decompiled listings, screen photos) lives OUTSIDE this repo and must not be read from
-here — that is the clean-room boundary. This repo receives only upstream OSS code, our
+here — that is the clean-room boundary. **Owner clarification (2026-12-07): the boundary
+targets the board manufacturer's proprietary firmware — never read/use/modify their
+payload or disassembly. Public MCU information (chip datasheets, user manuals — e.g. the
+owner-provided GD32F10x UM) is explicitly fine to read and cite; the PDFs stay local-only
+via `.gitignore *.pdf`.** This repo receives only upstream OSS code, our
 own code, and our cite-backed specs (carry manifest: `docs/spec/14` §5). Specs may
 *reference* investigation-workspace artifacts by path; those references are
 documentation, not something to open from here.
@@ -137,8 +141,13 @@ documentation, not something to open from here.
 1. **Evidence or it didn't happen**: every spec claim cites an address + output file or
    a measurement. Speculation lives only in `11` (ledger).
 2. **Clean-room**: the rebuild repo contains upstream grbl + our code only; no vendor
-   decompiled listings; no "Genmitsu" in the project name. The carry manifest (what
-   crosses into the scaffold repo vs. stays here) is `spec/14_SCAFFOLDING_PRIMER.md` §5.
+   decompiled listings; no "Genmitsu" in the project name. **Scope (owner clarification
+   2026-12-07):** the boundary is the *board manufacturer's* firmware — never read/use/
+   modify their payload or any disassembly of it; **public MCU info (chip-maker
+   datasheets/user manuals) is fine to read and cite** (kept local-only via
+   `.gitignore *.pdf`). This hygiene is what keeps the work publishable online and
+   community-contributable. The carry manifest (what crosses into the scaffold repo vs.
+   stays here) is `spec/14_SCAFFOLDING_PRIMER.md` §5.
 3. **Live hardware safety**: never send motion commands (`$J`, `$H`, G-code) to a
    connected machine without explicit user go-ahead; the E-stop loop is real and the
    machine is physical. Read-only (`?`, `$$`, `mon`) is safe.
