@@ -93,20 +93,69 @@ static void selftest_bop_bc(void)
                       : "[selftest] RESULT: FAIL — see lines above (ledger A10)\r\n");
 }
 
-/* Print the AFIO_MAPR readback after the JTAG/SWD release: did the SWJ_CFG write
-   take? PB4 (E-stop) and PA15 (Y-dir) are JTAG pins — if the release did not take,
-   the ES bit stays stuck under NJTRST ownership (internal pull-up -> reads 1) no
-   matter what the button does. Diagnostic for the 2026-12-07 bench report
-   ("ES does not work"); ledger A10. */
-static void report_swj_release(void)
+/* Boot diagnostics for the ES/PR investigation (2026-12-07 bench report:
+   ES+PR stuck at 1). Rules out, in order: clock gating (RCC readback),
+   JTAG release not taking (MAPR readback), config writes not sticking
+   (CRL nibble readback for PB4/PC0). Ledger A10. */
+static void report_boot_diagnostics(void)
 {
+  uart1_send_string("[diag] RCC_APB2ENR="); send_hex32(RCC_APB2ENR);
+  uart1_send_string("  (bits 0=AFIO 2=IOPA 3=IOPB 4=IOPC 14=USART1)\r\n");
+
   uint32_t mapr = AFIO_MAPR;
   uint32_t swj = (mapr >> 24) & 0x7UL;
   uart1_send_string("[diag] AFIO_MAPR="); send_hex32(mapr);
-  uart1_send_string(" SWJ_CFG(bits 26:24)="); send_u32(swj);
+  uart1_send_string("  SWJ_CFG(26:24)="); send_u32(swj);
   uart1_send_string(swj == 0x3UL
       ? "  OK (011 = JTAG-DP+SW-DP off; PB4/PA15 free)\r\n"
       : "  CHECK (expected 011 — release may not have taken; A10)\r\n");
+
+  uint32_t nib_pb4 = (GPIOB_CRL >> 16) & 0xFUL;   /* PB4 -> CRL bits [19:16] */
+  uart1_send_string("[diag] PB4 CRL nibble="); send_u32(nib_pb4);
+  uart1_send_string(nib_pb4 == 0x8UL ? "  OK (0x8 pull-up input)\r\n"
+                                     : "  CHECK (expected 0x8)\r\n");
+
+  uint32_t nib_pc0 = GPIOC_CRL & 0xFUL;           /* PC0 -> CRL bits [3:0]  */
+  uart1_send_string("[diag] PC0 CRL nibble="); send_u32(nib_pc0);
+  uart1_send_string(nib_pc0 == 0x8UL ? "  OK (0x8 pull-up input)\r\n"
+                                     : "  CHECK (expected 0x8)\r\n");
+}
+
+/* 'j' — SWJ_CFG encoding sweep (ledger A10). Writes each candidate encoding
+   (000..011), reads it back, re-asserts the PB4 input config, and samples ES
+   for 3 s — TAP the E-stop once per window. The encoding whose window reports
+   "ES CHANGED" is the one that actually frees PB4 on THIS GD32 (the bench is
+   the oracle; an RM0008/GD32-UM cross-check can follow). Ends restoring 011.
+   Safe: only MAPR bits 26:24 are touched; no motion; JTAG/SWD unused on this
+   bench (recovery = ROM bootloader over USART1). */
+static void sweep_swj(void)
+{
+  static const uint32_t encs[4] = { 0x0UL, 0x1UL, 0x2UL, 0x3UL };
+  uart1_send_string("[swj] SWJ_CFG sweep: TAP the E-stop once during each 3 s window\r\n");
+  for (unsigned i = 0; i < 4; i++) {
+    uint32_t e = encs[i];
+    AFIO_MAPR = (AFIO_MAPR & ~AFIO_MAPR_SWJ_CFG_MASK) | (e << 24);
+    uint32_t rb = (AFIO_MAPR >> 24) & 0x7UL;
+    gpio_configure(GPIO_PORT_B, BOARD_ESTOP_PIN, GPIO_MODE_INPUT_PU);
+    bool last = gpio_read(GPIO_PORT_B, BOARD_ESTOP_PIN);
+    bool changed = false;
+    uart1_send_string("[swj] enc="); send_u32(e);
+    uart1_send_string(" readback="); send_u32(rb);
+    uart1_send_string(" ES="); send_bool(last);
+    uart1_send_string(" -> window 3 s, tap E-stop NOW\r\n");
+    for (int t = 0; t < 6; t++) {
+      delay_ms(500);
+      bool now = gpio_read(GPIO_PORT_B, BOARD_ESTOP_PIN);
+      if (now != last) { changed = true; last = now; }
+    }
+    uart1_send_string("[swj] enc="); send_u32(e);
+    uart1_send_string(changed
+        ? "  ** ES CHANGED — this encoding frees PB4! **\r\n"
+        : "  ES unchanged in window\r\n");
+  }
+  AFIO_MAPR = (AFIO_MAPR & ~AFIO_MAPR_SWJ_CFG_MASK) | AFIO_MAPR_SWJ_CFG_DISABLE;
+  gpio_configure(GPIO_PORT_B, BOARD_ESTOP_PIN, GPIO_MODE_INPUT_PU);
+  uart1_send_string("[swj] sweep done; restored SWJ_CFG=011 + PB4 config\r\n");
 }
 
 static void poll_rx(void)
@@ -119,8 +168,10 @@ static void poll_rx(void)
       uart1_send_string("[cmd] air-assist -> "); send_bool(!cur); uart1_send_string("\r\n");
     } else if (c == 's') {
       selftest_bop_bc();
+    } else if (c == 'j') {
+      sweep_swj();
     } else if (c == 'h') {
-      uart1_send_string("[help] 'a' toggle air | 's' BOP/BC self-test | 500 ms pin report\r\n");
+      uart1_send_string("[help] 'a' air | 's' self-test | 'j' SWJ sweep | 500 ms pin report\r\n");
     }
   }
 }
@@ -131,8 +182,8 @@ int main(void)
   board_init_io();
 
   uart1_send_string("\r\n=== open-genmitsu IO test (M1) ===\r\n");
-  uart1_send_string("GD32F103 @ 72 MHz | raw pin levels | 'h'=help 'a'=air 's'=selftest\r\n");
-  report_swj_release();
+  uart1_send_string("GD32F103 @ 72 MHz | raw pin levels | 'h'=help 'a'=air 's'=selftest 'j'=swj sweep\r\n");
+  report_boot_diagnostics();
   selftest_bop_bc();
 
   for (;;) {
