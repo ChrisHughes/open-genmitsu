@@ -71,15 +71,30 @@
 #define RCC_APB2ENR_USART1EN (1UL << 14)
 
 /* ---- AFIO (remap / JTAG-SWD pin ownership) ----
-   PB3/PB4/PA15 are held by JTAG/SWD at reset (SWJ_CFG=000 full SWJ). This board
-   uses PB4 (E-stop) and PA15 (Y-dir candidate) as GPIO, so SWJ must be remapped
-   before configuring them. No SWD probe on this bench (recovery = ROM bootloader
-   over USART1 + BOOT0), so disabling JTAG-DP + SW-DP is safe.
-   A10: SWJ_CFG encoding per RM0008/GD32 UM — bench-confirm via `make iotest`. */
+   GD32F10x UM Rev3.0 (owner-provided public chip doc; kept OUT of git per
+   owner directive — .gitignore *.pdf): §7.4.3 Table 7-3, §7.5.9 AFIO_PCF0
+   (offset 0x04 — GD32's name for STM32's AFIO_MAPR), §10.2.2, §7.3.1.
+
+   PB3/PB4/PA13/PA14/PA15 are held by JTAG/SWD at reset (SWJ_CFG=000); PB4
+   (this board's E-stop) defaults to "NJTRST in PU mode" (§7.3.1) — it reads 1
+   forever until released. GD32 SWJ_CFG[2:0] encoding (Table 7-3) DIFFERS from
+   STM32F103 — and "Other" values are FORBIDDEN (writes ignored; that is why
+   STM32's 011 never took on this chip):
+     000 JTAG-DP+SW-DP enabled (reset): all 5 debug pins held
+     001 JTAG-DP+SW-DP enabled, without NJTRST: PB4 released (NJTRST tied to 1)
+     010 JTAG-DP disabled, SW-DP enabled: PA15/PB3/PB4 released
+     100 JTAG-DP+SW-DP disabled: all 5 released
+   This board needs PB4 (E-stop) + PA15 (Y-dir candidate) -> prefer 010, then
+   100, then 001 (PB4-only last resort). gpio_release_debug_pins() tries them
+   in order with readback. */
 #define AFIO_BASE            0x40010000UL
-#define AFIO_MAPR            (*(volatile uint32_t *)(AFIO_BASE + 0x04UL))
-#define AFIO_MAPR_SWJ_CFG_MASK    (0x7UL << 24)
-#define AFIO_MAPR_SWJ_CFG_DISABLE (0x3UL << 24)   /* 011: JTAG-DP + SW-DP off */
+#define AFIO_PCF0            (*(volatile uint32_t *)(AFIO_BASE + 0x04UL))
+#define AFIO_PCF0_SWJ_MASK   (0x7UL << 24)
+#define AFIO_PCF0_SWJ_ALL_ON      (0x0UL << 24)  /* 000 reset: debug pins held  */
+#define AFIO_PCF0_SWJ_NO_NJTRST   (0x1UL << 24)  /* 001: PB4 released           */
+#define AFIO_PCF0_SWJ_JTAG_OFF    (0x2UL << 24)  /* 010: PA15/PB3/PB4 released  */
+#define AFIO_PCF0_SWJ_ALL_OFF     (0x4UL << 24)  /* 100: all 5 released         */
+/* NOTE: 011 and above are FORBIDDEN on GD32 (Table 7-3 "Other: Forbidden"). */
 
 /* ---- FLASH / FMC (wait states) ---- */
 #define FLASH_ACR            (*(volatile uint32_t *)0x40022000UL)

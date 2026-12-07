@@ -27,3 +27,9 @@ toolchain/
 spike/*
 !spike/Makefile
 !spike/open3018_spike.ld
+
+# Owner-provided public chip reference docs (GD32F10x user manual / GD32F103
+# datasheet) — local reference only, NEVER committed (owner directive
+# 2026-12-07). Public chip docs, not vendor-firmware artifacts (the clean-room
+# boundary targets vendor firmware; see AGENTS.md).
+*.pdf

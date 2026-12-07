@@ -51,11 +51,15 @@ uint32_t gpio_crl_crh_apply(uint32_t reg, uint32_t pin, uint32_t nibble);
 
 /* ---- Target register access ---- */
 
-/* Release PB3/PB4/PA15 (and PA13/PA14) from JTAG/SWD ownership: clears the
-   reset-default full-SWJ state (AFIO MAPR SWJ_CFG=000) to JTAG+SWD disabled.
-   MUST run before configuring PB4 (E-stop) / PA15 (Y-dir) as GPIO on this
-   board. Chip-level primitive; which board needs it is a board_init decision. */
-void gpio_release_debug_pins(void);
+/* Release the JTAG/SWD debug pins (PB3/PB4/PA13/PA14/PA15) from their reset
+   default (SWJ_CFG=000). GD32F103's SWJ_CFG encoding differs from STM32F103
+   (UM Table 7-3: 001/010/100 release pins; 011 is FORBIDDEN — writes ignored)
+   — this tries the documented encodings in order (010, 100, 001) with
+   readback and stops at the first that takes effect. MUST run before
+   configuring PB4 (E-stop) / PA15 (Y-dir) as GPIO on this board. Returns the
+   effective SWJ_CFG[2:0] field value (0 = no release took effect).
+   Chip-level primitive; which board needs it is a board_init decision. */
+uint32_t gpio_release_debug_pins(void);
 
 /* Enable the port's APB2 clock (IOPxEN). Must run before configure/read/write. */
 void gpio_clock_enable(gpio_port_t port);

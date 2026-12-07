@@ -3,6 +3,31 @@
 Measurements backing spec/AGENTS claims (hard rule #1: evidence or it didn't happen).
 Newest first. Each entry: date, method, raw capture, what it proves.
 
+## 2026-12-07 — GD32F10x UM (owner-provided) solves the ES/PB4 mystery: STM32 SWJ_CFG=011 is FORBIDDEN on GD32
+
+**Source:** GD32F10x_User_Manual_Rev3.0.pdf (owner-provided public chip doc;
+kept OUT of git per owner directive — `.gitignore` `*.pdf`).
+
+**Findings:**
+- §7.5.9: the GD32 register is **AFIO_PCF0** (AFIO base 0x40010000 + offset
+  0x04 — same address as STM32's AFIO_MAPR; reset value 0x00000000).
+- Table 7-3 / §7.5.9 — SWJ_CFG[2:0] (bits 26:24), pin availability:
+  - `000` JTAG-DP+SW-DP enabled (reset): PA13/PA14/PA15/PB3/PB4 all held
+  - `001` JTAG-DP+SW-DP enabled, **without NJTRST**: PB4 released (NJTRST tied to 1)
+  - `010` JTAG-DP disabled, SW-DP enabled: PA15/PB3/PB4 released
+  - `100` JTAG-DP+SW-DP disabled: all 5 released
+  - **"Other: Forbidden"** — `011` (the STM32F103 "disable both" value) does not
+    exist on GD32; such writes are ignored.
+- §7.3.1: after reset, **PB4 = NJTRST in PU mode** — it reads 1 forever until
+  released. This is exactly the ES-stuck-at-1 symptom: our STM32-style
+  `SWJ_CFG=011` release write was silently rejected (matching the 14:34
+  readback forensics: 0x03000000 never stuck; only the legal 001 encoding did).
+
+**Fix:** `gpio_release_debug_pins()` now tries the documented GD32 encodings
+best-first (010 → 100 → 001) with readback and reports the effective value.
+Bench re-verification pending (HOLD the E-stop ≥3 s during a window —
+momentary taps can alias between the 500 ms samples).
+
 ## 2026-12-07 — pull + enable results: PR floating (circuit not reaching PC0); ES held high (14:45–14:46)
 
 **Capture (owner-run, PSU on):**

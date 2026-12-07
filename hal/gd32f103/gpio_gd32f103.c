@@ -46,14 +46,33 @@ static volatile uint32_t *gpio_reg(gpio_port_t port, uint32_t offset)
   return (volatile uint32_t *)(gpio_base(port) + offset);
 }
 
-void gpio_release_debug_pins(void)
+uint32_t gpio_release_debug_pins(void)
 {
   /* Free PB3/PB4/PA15 (+PA13/PA14) from JTAG/SWD ownership. The reset default
-     is full SWJ (SWJ_CFG=000), which holds PB4 (this board's E-stop) and PA15
-     (Y-dir candidate) — GPIO config on them would silently not work.
-     Encoding per RM0008/GD32 UM — bench-confirm via iotest (ledger A10). */
+     is full SWJ (SWJ_CFG=000): PB4 (this board's E-stop) sits in "NJTRST PU
+     mode" (UM §7.3.1) and reads 1 forever until released. The GD32 SWJ_CFG
+     encoding (UM Table 7-3) differs from STM32F103 and 011 is FORBIDDEN
+     (writes ignored — the STM32-style release silently failed on this chip,
+     bench 2026-12-07). Try the documented release encodings best-first, read
+     back each (a few times — guards against write-buffering races), stop at
+     the first that takes effect. Returns the effective SWJ_CFG[2:0] (0=none). */
   RCC_APB2ENR |= RCC_APB2ENR_AFIOEN;   /* AFIO clock (harmless if already on) */
-  AFIO_MAPR = (AFIO_MAPR & ~AFIO_MAPR_SWJ_CFG_MASK) | AFIO_MAPR_SWJ_CFG_DISABLE;
+
+  static const uint32_t cands[] = {
+    AFIO_PCF0_SWJ_JTAG_OFF,   /* 010: PA15/PB3/PB4 released, SWD kept  */
+    AFIO_PCF0_SWJ_ALL_OFF,    /* 100: all 5 debug pins released        */
+    AFIO_PCF0_SWJ_NO_NJTRST,  /* 001: PB4 released (NJTRST tied to 1)  */
+  };
+  for (unsigned i = 0; i < sizeof(cands) / sizeof(cands[0]); i++) {
+    AFIO_PCF0 = (AFIO_PCF0 & ~AFIO_PCF0_SWJ_MASK) | cands[i];
+    for (int t = 0; t < 16; t++) {
+      uint32_t rb = AFIO_PCF0 & AFIO_PCF0_SWJ_MASK;
+      if (rb == cands[i]) {
+        return rb >> 24;
+      }
+    }
+  }
+  return 0;
 }
 
 void gpio_clock_enable(gpio_port_t port)

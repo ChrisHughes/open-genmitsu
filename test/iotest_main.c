@@ -102,13 +102,15 @@ static void report_boot_diagnostics(void)
   uart1_send_string("[diag] RCC_APB2ENR="); send_hex32(RCC_APB2ENR);
   uart1_send_string("  (bits 0=AFIO 2=IOPA 3=IOPB 4=IOPC 14=USART1)\r\n");
 
-  uint32_t mapr = AFIO_MAPR;
-  uint32_t swj = (mapr >> 24) & 0x7UL;
-  uart1_send_string("[diag] AFIO_MAPR="); send_hex32(mapr);
+  uint32_t pcfo = AFIO_PCF0;
+  uint32_t swj = (pcfo >> 24) & 0x7UL;
+  uart1_send_string("[diag] AFIO_PCF0="); send_hex32(pcfo);
   uart1_send_string("  SWJ_CFG(26:24)="); send_u32(swj);
-  uart1_send_string(swj == 0x3UL
-      ? "  OK (011 = JTAG-DP+SW-DP off; PB4/PA15 free)\r\n"
-      : "  CHECK (expected 011 — release may not have taken; A10)\r\n");
+  uart1_send_string(swj == 0x2UL ? "  OK (010 = JTAG-DP off; PA15/PB3/PB4 free)\r\n"
+                   : swj == 0x4UL ? "  OK (100 = all debug pins free)\r\n"
+                   : swj == 0x1UL ? "  OK (001 = NJTRST off; PB4 free)\r\n"
+                   : swj == 0x0UL ? "  CHECK (000 = reset default; PB4 held by NJTRST PU!)\r\n"
+                                   : "  CHECK (forbidden encoding?! UM Table 7-3)\r\n");
 
   uint32_t nib_pb4 = (GPIOB_CRL >> 16) & 0xFUL;   /* PB4 -> CRL bits [19:16] */
   uart1_send_string("[diag] PB4 CRL nibble="); send_u32(nib_pb4);
@@ -130,19 +132,23 @@ static void report_boot_diagnostics(void)
    bench (recovery = ROM bootloader over USART1). */
 static void sweep_swj(void)
 {
-  static const uint32_t encs[4] = { 0x0UL, 0x1UL, 0x2UL, 0x3UL };
-  uart1_send_string("[swj] SWJ_CFG sweep: TAP the E-stop once during each 3 s window\r\n");
+  /* GD32 UM Rev3.0 Table 7-3: the only legal SWJ_CFG encodings are
+     000/001/010/100 ("Other: Forbidden" — 011 writes are ignored; that is
+     what broke the STM32-style release). HOLD the E-stop through each window
+     (a momentary tap can alias between the 500 ms samples). */
+  static const uint32_t encs[4] = { 0x0UL, 0x1UL, 0x2UL, 0x4UL };
+  uart1_send_string("[swj] SWJ_CFG sweep (UM Table 7-3): HOLD E-stop through each 3 s window\r\n");
   for (unsigned i = 0; i < 4; i++) {
     uint32_t e = encs[i];
-    AFIO_MAPR = (AFIO_MAPR & ~AFIO_MAPR_SWJ_CFG_MASK) | (e << 24);
-    uint32_t rb = (AFIO_MAPR >> 24) & 0x7UL;
+    AFIO_PCF0 = (AFIO_PCF0 & ~AFIO_PCF0_SWJ_MASK) | (e << 24);
+    uint32_t rb = (AFIO_PCF0 >> 24) & 0x7UL;
     gpio_configure(GPIO_PORT_B, BOARD_ESTOP_PIN, GPIO_MODE_INPUT_PU);
     bool last = gpio_read(GPIO_PORT_B, BOARD_ESTOP_PIN);
     bool changed = false;
     uart1_send_string("[swj] enc="); send_u32(e);
     uart1_send_string(" readback="); send_u32(rb);
     uart1_send_string(" ES="); send_bool(last);
-    uart1_send_string(" -> window 3 s, tap E-stop NOW\r\n");
+    uart1_send_string(" -> window 3 s, HOLD E-stop NOW\r\n");
     for (int t = 0; t < 6; t++) {
       delay_ms(500);
       bool now = gpio_read(GPIO_PORT_B, BOARD_ESTOP_PIN);
@@ -153,9 +159,9 @@ static void sweep_swj(void)
         ? "  ** ES CHANGED — this encoding frees PB4! **\r\n"
         : "  ES unchanged in window\r\n");
   }
-  AFIO_MAPR = (AFIO_MAPR & ~AFIO_MAPR_SWJ_CFG_MASK) | AFIO_MAPR_SWJ_CFG_DISABLE;
+  gpio_release_debug_pins();   /* restore the best documented release encoding */
   gpio_configure(GPIO_PORT_B, BOARD_ESTOP_PIN, GPIO_MODE_INPUT_PU);
-  uart1_send_string("[swj] sweep done; restored SWJ_CFG=011 + PB4 config\r\n");
+  uart1_send_string("[swj] sweep done; release re-applied\r\n");
 }
 
 /* 'u' — pull test for the stuck inputs (ES/PB4, PR/PC0): read each pin with
