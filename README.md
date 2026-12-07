@@ -88,7 +88,8 @@ features/           air-assist relay, spindle PWM, ATC, hostlink, UI — hardwar
 - [x] GD32F103 port-layer first cut: startup, vector table, clock (HSE→PLL 72 MHz),
       USART1.
 - [x] **SD flash chain proven with our own image** — the stock bootloader accepts and
-      writes a `firmware.bin` we build (banner-on-serial boot validation in progress).
+      writes a `firmware.bin` we build, and the boot banner was captured on serial
+      after the update (2026-12-07; `docs/bench_evidence.md`).
 - [x] Host unit-test harness (mocked HAL) + air-assist relay feature.
 - [ ] Full port layer: stepper (timer ISR), serial, flash settings backend, and the
       `cpu_map.h` GPIO-compat layer for grbl's AVR-coupled core files.

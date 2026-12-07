@@ -39,7 +39,7 @@
 #define BOARD_HAS_SD           0   /* v1 host-only: SD lives on the offline-controller add-on (v2) */
 #define BOARD_HAS_PANEL        0   /* offline controller = add-on (v2) */
 #define BOARD_HAS_HOSTLINK     0   /* v2 */
-#define BOARD_HAS_ATC          0   /* v1: basic M6 only; rich ATC = v3 */
+#define BOARD_HAS_ATC          0   /* M6/T-codes deferred to post-parity (owner 2026-12-07); rich ATC = v3 */
 
 /* ---- Confirmed safety / IO pins (docs/spec/04 §3, §4c) ---- */
 /* Limit switches X/Y/Z — pull-up inputs, inverted ($5=1, NC switches). */

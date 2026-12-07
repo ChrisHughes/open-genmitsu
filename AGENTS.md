@@ -21,13 +21,16 @@ unit tests, AVR-compat shims, project-local toolchain + Makefile (`make test` /
 header sourced from ST CMSIS, startup/vector-table, linker @0x6800, SystemInit
 clock HSE→PLL 72 MHz with HSI fallback, USART1) + a **banner test firmware**
 (`make banner` → 1,156 B). The user flashed it over SD — **the stock bootloader's
-SD update chain is proven with our own image** (banner-on-serial boot validation
-pending). **Next:** full port layer (stepper timer-ISR, serial, flash settings
+SD update chain is proven with our own image** (boot validated 2026-12-07:
+banner text captured on /dev/cu.usbserial-10 after an SD update —
+`docs/bench_evidence.md`). **Next:** full port layer (stepper timer-ISR, serial, flash settings
 backend) + the `cpu_map.h` GPIO-compat layer for grbl's 5 AVR-coupled core files
 (A18) + spindle_control replacement (A19) → grbl integration → v1 features.
-v1 scope = core + GD32 HAL + board profile + relay/M4 + laser/M7 + basic M6 +
-SD-update image + host serial + unit-test/sim harness; panel UI / SD-run /
-hostlink = v2; rich ATC touch-off = v3.
+v1 scope = core + GD32 HAL + board profile + relay/M4 + laser/M7 +
+SD-update image + host serial + unit-test/sim harness (**M6/T-codes deferred to
+post-parity** per owner 2026-12-07); panel UI / SD-run / hostlink = v2; rich ATC
+touch-off = v3. Build progress is tracked in `docs/IMPLEMENTATION_PLAN.md`
+(**uncommitted working doc** — check off items + session log there).
 
 ## Base platform — investigation + decision (D-3 resolved: option A, 2026-12-06)
 
@@ -80,6 +83,7 @@ lower-friction base:
 | `README.md` | Public-facing project intro: goals, the 96 KB constraint, architecture, build, flashing. |
 | `docs/flashing_runbook.md` | Flash / recovery procedure + brick-avoidance rules. |
 | `AGENTS.md` | this file. |
+| `docs/IMPLEMENTATION_PLAN.md` | build progress tracker — **uncommitted working doc** (owner directive): check off items + session log there. |
 
 The **investigation workspace** (Ghidra project, firmware dump, vendor artifacts,
 decompiled listings, screen photos) lives OUTSIDE this repo and must not be read from
@@ -125,6 +129,8 @@ documentation, not something to open from here.
 - Firmware builds: `./tools/setup-toolchain.sh` once, then `make test` / `make size` /
   `make banner` (see Build & tooling above + README.md). The Makefile auto-detects
   the project-local `toolchain/`.
+- Build progress: resume from `docs/IMPLEMENTATION_PLAN.md` (uncommitted working doc) —
+  check the session log, pick the next unchecked item, record what you did there.
 
 ## Hard rules
 
@@ -149,7 +155,9 @@ documentation, not something to open from here.
   filename/placement/reset-vector), protocol (realtime table, status fields, `Pn:` only
   when active), USART1 115200 / USART3 9600 + handshake, SPI2 SD, TIM1 PWM PA8 (dynamic),
   TIM2 step ISR, limits/E-stop/probe pins, wireless unit = USB JSON-RPC client, panel =
-  HC245 bus + ST7735 128×160 (vendor-custom driver), no MPG in stock fw, PA3 eliminated.
+  HC245 bus + ST7735 128×160 (vendor-custom driver), MPG pendant **supported by
+  stock fw** (owner-verified 2026-12-07 — the earlier "no MPG in stock fw" agent
+  claim was wrong; spec 04 §4c corrected, ledger A20), PA3 eliminated.
 - Open (bench-optional / config knobs): step/dir split PA4-vs-PA15 + X/Z second signals
   (T1 software test in `14` §4), Z dir inversion (A14), planner parity (A1), panel byte
   protocol (A5, out of scope v1), settings-page offsets (A7), GD32 register compat (A10).
@@ -170,8 +178,9 @@ documentation, not something to open from here.
 - 2026-12-07 (bench): banner firmware **confirmed running on the board** — `alive`
   heartbeat @ exactly 2.0 Hz on /dev/cu.usbserial-10 (boot chain + HSE→PLL 72 MHz +
   USART1 @115200 all proven; clean text rules out the HSI fallback; image survived a
-  power-cycle reboot). One-shot boot-banner text capture still pending: the board has
-  **no reset button** (CH340 DTR/RTS unpopulated) ⇒ capture the initial serial
-  traffic right after an SD update (the bootloader jumps to app immediately) —
-  runbook updated with the step. `usb_probe.py mon` hardened to survive serial-link
-  loss during power-cycles (uncommitted pending review).
+  power-cycle reboot). **Boot-banner text captured 2026-12-07 12:09:30** by the
+  initial-serial-traffic method (board has no reset button; CH340 DTR/RTS
+  unpopulated ⇒ the SD-update jump-to-app is the capture trigger): all 4 banner
+  lines + `alive` — transcript in `docs/bench_evidence.md`. `usb_probe.py mon`
+  hardened to survive serial-link loss during power-cycles (uncommitted pending
+  review).

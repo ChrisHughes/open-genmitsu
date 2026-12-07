@@ -108,7 +108,7 @@ see the dir line flip.
 | Wifi header / UART2 peer | PB10/PB11 (USART3 9600) | resolved |
 | SD (SPI2) | PB12–PB15 | resolved |
 | Offline panel bus | PA6 (HC245 OE), PA7 (A1) + unmapped HC245 lines | partial |
-| **MPG pendant** | **none in firmware** (no MPG/pendant/encoder strings, no EXTI IRQs) | stock unsupported; rebuild decision |
+| **MPG pendant** | **SUPPORTED by stock firmware — owner-verified 2026-12-07.** The earlier "none in firmware" claim (no MPG/pendant/encoder strings, no EXTI IRQs) was an **analysis error**: string/IRQ absence is weak negative evidence; the encoder is probably *polled* (candidate: TIM4 service tick / position-band logic, `05` §2). Pin map TBD | parity scope; pin map + mechanism = open input (ledger A20) |
 | PA3 | **eliminated** — software drives it (PP output in mask 0x1C) but board shows 100 % no-continuity ⇒ variant-shared fw artifact | closed |
 
 All configured outputs accounted for ⇒ no function remains for PA3 on this board.
