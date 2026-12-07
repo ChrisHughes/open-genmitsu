@@ -5,7 +5,7 @@
 | Item | Detail | Source |
 |---|---|---|
 | Board | Genmitsu 3018 ProVer V2 (Sainsmart rebrand family) | board photo `IMG_2009.png` |
-| MCU | GD32F103 (ARM Cortex-M3, STM32F103-compatible), 128 KB flash @ 0x08000000, 20 KB RAM | dump + docs |
+| MCU | **GD32F103CBT6** (Gigadevice; markings GD32F103 / CBT6 / GD18E92 / DJ2507 / ARM; Cortex-M3, STM32F103-compatible per ledger A10), **128 KB flash** @ 0x08000000, **20 KB SRAM**, LQFP48 | chip marking (user-read, 2026-12-06) + dump |
 | USB | CH340 USB-serial bridge → **USART1** @ 115200. Native USB (PA11/PA12) is **repurposed**: PA11 = air-pump output, so no USB-device capability | docs, beep-out |
 | Air-assist header | header → driver MOSFET → SOT-23 transistor → opto-isolator → **PA11** (GPIOA bit 11). Photo annotates +5V, switched air-assist −ve, MOSFET trigger, transistor gate | beep-out + `IMG_2009.png` |
 | Spindle | brushed 775-class motor, PWM-controlled; PWM stop via TIM2 CR1 bit0 clear @ `0x08013038` | docs |

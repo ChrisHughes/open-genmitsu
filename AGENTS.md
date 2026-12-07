@@ -38,6 +38,17 @@ lower-friction base:
   linked at 0x6800, measure size with SD + ATC enabled. Fallback = spec `12` D-2.
 - gnea/grbl and grbl/grbl are both dormant since mid-2024; neither is ARM-optimized
   (AVR-centric `cpu_map.h`); the vendor fw is itself an ARM port of grbl 1.1f-era.
+- **SPIKE RESULT (2026-12-06, `docs/spike_grblhal_size.md`):** grblHAL master does
+  NOT fit the 96,256 B app slot on a 128K part — best case 169,192 B core /
+  193,428 B with SD (-Os+LTO, trimmed; 1.76×/2.01× budget). `-Os` saves 21 KB vs
+  the official -O2/-O3 builds, LTO ~6 KB, file-level trimming 0 B (gc-sections
+  already removes it). Upstream's 2023 full build left "only 500 bytes" on the
+  ENTIRE 131,072 B chip; master has no C8/128K Eclipse config or C8 ld at all.
+  D-3 options A–D are in the report; **chip confirmed GD32F103CBT6 = 128 KB /
+  20 KB SRAM (ledger A15 resolved)** ⇒ option C (256K) is off the table ⇒
+  **D-3 = option A: lean firmware on gnea/grbl 1.1h, grblHAL as architectural
+  reference.** The 20 KB SRAM is also tight for grblHAL (sd variant = 88–89%),
+  a second argument for lean (the grbl 1.1-era core is RAM-lean, runs on 2 KB AVR).
 
 ## Directory map (this repo)
 
