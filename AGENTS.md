@@ -1,0 +1,101 @@
+# AGENTS.md — orienting new sessions
+
+## What this project is
+
+Clean-room functional spec + planned open-source rebuild ("open-genmitsu") of the
+Genmitsu 3018-ProVer-V2 CNC controller firmware (GD32F103, "Grbl for ARM32" V3.2 /
+20250319, 128 KB @ 0x08000000), targeting a fork of gnea/grbl (v1.1h+3 @ `bfb67f0`).
+
+## Phase
+
+Discovery/spec phase is **complete** — the spec set lives in `docs/spec/` (00–14 +
+README; open questions + assumptions ledger A1–A14 in `docs/spec/11_OPEN_QUESTIONS.md`).
+Build phase is starting. **Open decision D-3 — base platform:** spec `12` chose
+vendored gnea/grbl@bfb67f0 (D-2); a 2026-12-06 investigation of grblHAL recommends
+switching to **grblHAL** as the base (findings below). Until D-3 is confirmed, do not
+vendor either base. Next task after D-3: scaffolding per
+`docs/spec/14_SCAFFOLDING_PRIMER.md` (adapted to the chosen base).
+
+## Base platform — investigation findings (D-3 pending, 2026-12-06)
+
+Public-source investigation (no vendor material consulted) found grblHAL the
+lower-friction base:
+
+- `grblHAL/core`: active (pushed 2026-12-04), GPLv3, ARM/32-bit native, grbl-1.1f
+  wire-compatible with `COMPATIBILITY_LEVEL` knobs for strict-1.1 senders.
+- `grblHAL/STM32F1xx` driver: active (pushed 2026-12-06); STM32F103 Red/Bluepill +
+  F103RC; **128K support FROZEN at release 20250514 (commit e58a1c1) "due to lack of
+  memory"**; builds >20250116 drop advanced G-codes on 128K pills. Board options in
+  `Inc/my_machine.h`; submodules: core, SD card, keypad, EEPROM, spindle, Trinamic.
+- Native **M6/ATC** (`tool_change.c`, modes 0–4, `$341`–`$344`, `$TLR`/`$TPW`, G59.3
+  touch-off), M7 mist, M48–M51, M62–M68, canned cycles, G28/G30, G59.x — matches our
+  ATC + laser goals. Plugin architecture (function-pointer HAL) fits ATC/relay/UI as
+  out-of-tree plugins; upstream does not accept UI plugins but links them.
+- `grblHAL/Simulator`: host build (**macOS supported**), pseudo-serial via socat,
+  limit/E-stop injection, SD emulation — our simulated-hardware test path.
+- **Key risk:** 128 KB flash is the known constraint and our app slot is 96 KB
+  (0x08006800–0x0801DFFF). Spike before committing: build STM32F1xx for a 128K part
+  linked at 0x6800, measure size with SD + ATC enabled. Fallback = spec `12` D-2.
+- gnea/grbl and grbl/grbl are both dormant since mid-2024; neither is ARM-optimized
+  (AVR-centric `cpu_map.h`); the vendor fw is itself an ARM port of grbl 1.1f-era.
+
+## Directory map (this repo)
+
+| Path | What |
+|---|---|
+| `docs/spec/` | the clean-room functional spec (00–14 + README index). Read `README.md` first. This is the contract for the build. |
+| `tools/bench/` | stdlib-only live-bench tooling: `usb_probe.py` (probe/pins/mon/send), `bench_seq.py` (one-shot jog/home diagnostic). |
+| `AGENTS.md` | this file. |
+
+The **investigation workspace** (Ghidra project, firmware dump, vendor artifacts,
+decompiled listings, screen photos) lives OUTSIDE this repo and must not be read from
+here — that is the clean-room boundary. This repo receives only upstream OSS code, our
+own code, and our cite-backed specs (carry manifest: `docs/spec/14` §5). Specs may
+*reference* investigation-workspace artifacts by path; those references are
+documentation, not something to open from here.
+
+## How to work here
+
+- Live bench: `python3 tools/bench/usb_probe.py probe|pins|mon|send ...`
+  (auto-detects `/dev/cu.usbserial-*`, 115200 8N1, stdlib termios only).
+  `bench_seq.py` = one-shot jog/home diagnostic. Motion-safety hard rule applies.
+- Reverse-engineering / Ghidra analysis stays in the investigation workspace, never
+  inside this repo.
+- Firmware builds: TBD after D-3 (arm-none-eabi-gcc + cmake already installed via
+  brew; grblHAL Simulator builds with plain `cmake .. && make` on macOS).
+
+## Hard rules
+
+1. **Evidence or it didn't happen**: every spec claim cites an address + output file or
+   a measurement. Speculation lives only in `11` (ledger).
+2. **Clean-room**: the rebuild repo contains upstream grbl + our code only; no vendor
+   decompiled listings; no "Genmitsu" in the project name. The carry manifest (what
+   crosses into the scaffold repo vs. stays here) is `spec/14_SCAFFOLDING_PRIMER.md` §5.
+   decompiled listings; no "Genmitsu" in the project name.
+3. **Live hardware safety**: never send motion commands (`$J`, `$H`, G-code) to a
+   connected machine without explicit user go-ahead; the E-stop loop is real and the
+   machine is physical. Read-only (`?`, `$$`, `mon`) is safe.
+4. **Config, not guesses**: unresolved pin/behavior questions become `board_config.h`
+   knobs or ledger rows, never silent assumptions in code.
+5. **Hardware-agnostic base**: core/drivers/features never hardcode pins, peripheral
+   bases, or board names; machine specificity lives only in `hal/board/<board>/`
+   (pins + capability flags) and `hal/<mcu>/` (`10` §4c).
+
+## Current snapshot (2025-12-06)
+
+- Resolved: flash map & settings storage (1 KB FMC page @0x1E000, magic 0x0B + checksum),
+  boot flow + version/encryption gate (app-side; replaced by our image; SD contract =
+  filename/placement/reset-vector), protocol (realtime table, status fields, `Pn:` only
+  when active), USART1 115200 / USART3 9600 + handshake, SPI2 SD, TIM1 PWM PA8 (dynamic),
+  TIM2 step ISR, limits/E-stop/probe pins, wireless unit = USB JSON-RPC client, panel =
+  HC245 bus + ST7735 128×160 (vendor-custom driver), no MPG in stock fw, PA3 eliminated.
+- Open (bench-optional / config knobs): step/dir split PA4-vs-PA15 + X/Z second signals
+  (T1 software test in `14` §4), Z dir inversion (A14), planner parity (A1), panel byte
+  protocol (A5, out of scope v1), settings-page offsets (A7), GD32 register compat (A10).
+- Bench facts: board currently Idle; Z inverted in operator's Candle; optos encapsulated
+  (no visual step/dir LEDs); PA4/PA15 fine-pitch — do not probe energized.
+- 2026-12-06: repo initialized (`open-genmitsu/`); spec set + bench tooling imported,
+  AGENTS.md adapted to this layout. Base platform decision D-3 pending (grblHAL
+  recommended — see findings above). Confirm GD32F103 part marking (64K/128K/256K):
+  the flash dump covers exactly 128 KB, but a larger part would change the storage/
+  bootloader strategy (ledger row to be added to `docs/spec/11`).
