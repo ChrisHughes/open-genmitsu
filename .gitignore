@@ -18,3 +18,9 @@ compile_commands.json
 .vscode/
 .idea/
 *.swp
+
+# Spike scratch (disposable; results recorded in docs/). The build harness
+# (Makefile + linker script) is tracked; clones/toolchain are not.
+spike/*
+!spike/Makefile
+!spike/open3018_spike.ld
