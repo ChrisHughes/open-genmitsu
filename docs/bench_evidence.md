@@ -47,6 +47,17 @@ readback (`[diag]` boot line) as the decisive check. Probe (PC0) is NOT a JTAG
 pin → most likely the rail-powered circuit or the actuation method. Air-toggle
 method answered: `usb_probe.py send a --port ...`.
 
+**Owner follow-up #2 (same session):** air-assist toggle **confirmed working**
+(`send a`: AIR 0 → 1 → 0) — output path (BOP/BC) + relay drive verified
+(T5 output side). **ES and PR remain stuck at 1 regardless of actuation**
+(PSU on/off tried). PR (PC0) is NOT a JTAG pin, so the NJTRST theory alone
+cannot explain both — investigation: rebuilt iotest adds boot diagnostics
+(RCC_APB2ENR / AFIO_MAPR / PB4+PC0 CRL-nibble readbacks) and a `j` SWJ_CFG
+encoding sweep (functional: ES sampled during each 3 s window — the encoding
+that shows "ES CHANGED" frees PB4 on this GD32; bench = oracle, A10). Open
+questions to owner: how the probe was actuated (which connector; bare pin to
+GND?), and whether the E-stop button is physically wired on this bench setup.
+
 ## 2026-12-07 — banner boot text captured on /dev/cu.usbserial-10 (12:09:30)
 
 **Method:** SD update of `build/banner/firmware.bin` (1,156 B) via the stock
