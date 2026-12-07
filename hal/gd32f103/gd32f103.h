@@ -7,10 +7,15 @@
  *
  * A10 (ledger): GD32F103 is designed register-compatible with STM32F103 for the
  * peripherals used here (RCC, FLASH, GPIO, USART, SysTick). Verify against the
- * GD32F103 user manual if the bench test misbehaves. NOTE for later step/dir +
- * relay output work: some GD32 parts expose GPIO set/clear as BOP/BC (offsets
- * 0x10/0x14) rather than STM32's BRR/BSRR — the banner test does not touch them
- * (USART TX is hardware/AF-driven), but output-pin code must confirm the layout.
+ * GD32F103 user manual if the bench test misbehaves.
+ *
+ * GPIO set/clear — GD32 layout (2026-12-07): GD32F103 exposes atomic set/clear as
+ * BOP (offset 0x10: writing 1 to bit n SETS pin n) and BC (offset 0x14: writing
+ * 1 to bit n CLEARS pin n) — NOT STM32's BRR/BSRR. The 0x10 semantics are
+ * INVERTED vs STM32 (STM32's BRR clears; GD32's BOP sets), and STM32's BSRR upper
+ * half (reset) has no GD32 counterpart. The earlier STM32-style GPIOA_BRR/GPIOA_BSRR
+ * defs were removed (unused; misleading). Empirical confirmation: `make iotest`
+ * self-test on the bench (ledger A10).
  *
  * Part of open-genmitsu. GPLv3.
  */
@@ -54,8 +59,22 @@
 #define RCC_CFGR_PLLSRC_HSE  (0x1UL << 16)    /* PLL source = HSE                */
 #define RCC_CFGR_PLLMULL9    (0x7UL << 18)    /* PLL multiplier = 9              */
 
+#define RCC_APB2ENR_AFIOEN   (1UL << 0)
 #define RCC_APB2ENR_IOPAEN   (1UL << 2)
+#define RCC_APB2ENR_IOPBEN   (1UL << 3)
+#define RCC_APB2ENR_IOPCEN   (1UL << 4)
 #define RCC_APB2ENR_USART1EN (1UL << 14)
+
+/* ---- AFIO (remap / JTAG-SWD pin ownership) ----
+   PB3/PB4/PA15 are held by JTAG/SWD at reset (SWJ_CFG=000 full SWJ). This board
+   uses PB4 (E-stop) and PA15 (Y-dir candidate) as GPIO, so SWJ must be remapped
+   before configuring them. No SWD probe on this bench (recovery = ROM bootloader
+   over USART1 + BOOT0), so disabling JTAG-DP + SW-DP is safe.
+   A10: SWJ_CFG encoding per RM0008/GD32 UM — bench-confirm via `make iotest`. */
+#define AFIO_BASE            0x40010000UL
+#define AFIO_MAPR            (*(volatile uint32_t *)(AFIO_BASE + 0x04UL))
+#define AFIO_MAPR_SWJ_CFG_MASK    (0x7UL << 24)
+#define AFIO_MAPR_SWJ_CFG_DISABLE (0x3UL << 24)   /* 011: JTAG-DP + SW-DP off */
 
 /* ---- FLASH / FMC (wait states) ---- */
 #define FLASH_ACR            (*(volatile uint32_t *)0x40022000UL)
@@ -65,14 +84,35 @@
 #define FLASH_ACR_LATENCY_2WS (0x2UL)
 #define FLASH_ACR_LATENCY_MASK (0x7UL)
 
-/* ---- GPIOA ---- */
+/* ---- GPIOA / GPIOB / GPIOC ----
+   Identical register offsets across ports. GD32 set/clear = BOP/BC (see note
+   above): BOP[15:0] = set bits, BC[15:0] = clear bits (atomic, no read-modify-
+   write). IDR = input level; ODR = output level (also selects pull-up/down on
+   inputs configured as pull-up/down). CRL = pins 0-7, CRH = pins 8-15 (4 bits
+   per pin: MODE[1:0] + CNF[3:2]... i.e. nibble = CNF<<2 | MODE). */
 #define GPIOA_BASE           0x40010800UL
 #define GPIOA_CRL            (*(volatile uint32_t *)(GPIOA_BASE + 0x00UL))
 #define GPIOA_CRH            (*(volatile uint32_t *)(GPIOA_BASE + 0x04UL))
 #define GPIOA_IDR            (*(volatile uint32_t *)(GPIOA_BASE + 0x08UL))
 #define GPIOA_ODR            (*(volatile uint32_t *)(GPIOA_BASE + 0x0CUL))
-#define GPIOA_BRR            (*(volatile uint32_t *)(GPIOA_BASE + 0x10UL))
-#define GPIOA_BSRR           (*(volatile uint32_t *)(GPIOA_BASE + 0x14UL))
+#define GPIOA_BOP            (*(volatile uint32_t *)(GPIOA_BASE + 0x10UL))
+#define GPIOA_BC             (*(volatile uint32_t *)(GPIOA_BASE + 0x14UL))
+
+#define GPIOB_BASE           0x40010C00UL
+#define GPIOB_CRL            (*(volatile uint32_t *)(GPIOB_BASE + 0x00UL))
+#define GPIOB_CRH            (*(volatile uint32_t *)(GPIOB_BASE + 0x04UL))
+#define GPIOB_IDR            (*(volatile uint32_t *)(GPIOB_BASE + 0x08UL))
+#define GPIOB_ODR            (*(volatile uint32_t *)(GPIOB_BASE + 0x0CUL))
+#define GPIOB_BOP            (*(volatile uint32_t *)(GPIOB_BASE + 0x10UL))
+#define GPIOB_BC             (*(volatile uint32_t *)(GPIOB_BASE + 0x14UL))
+
+#define GPIOC_BASE           0x40011000UL
+#define GPIOC_CRL            (*(volatile uint32_t *)(GPIOC_BASE + 0x00UL))
+#define GPIOC_CRH            (*(volatile uint32_t *)(GPIOC_BASE + 0x04UL))
+#define GPIOC_IDR            (*(volatile uint32_t *)(GPIOC_BASE + 0x08UL))
+#define GPIOC_ODR            (*(volatile uint32_t *)(GPIOC_BASE + 0x0CUL))
+#define GPIOC_BOP            (*(volatile uint32_t *)(GPIOC_BASE + 0x10UL))
+#define GPIOC_BC             (*(volatile uint32_t *)(GPIOC_BASE + 0x14UL))
 
 /* ---- USART1 (APB2) ---- */
 #define USART1_BASE          0x40013800UL

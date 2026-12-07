@@ -47,7 +47,7 @@ GRBL_CORE_OBJS := $(addprefix build/size/,$(addsuffix .o,$(GRBL_CORE_PORTABLE)))
 ARM_FLAGS := -mcpu=cortex-m3 -mthumb -Os -std=gnu11 \
              -Ihal/gd32f103/avr_compat -Igrbl/grbl
 
-.PHONY: all test size banner firmware clean
+.PHONY: all test size banner iotest firmware clean
 all: test
 
 # ---- host unit tests (mocked HAL) ----
@@ -56,9 +56,16 @@ build/test_air_assist: features/air_assist.c features/air_assist.h test/host/tes
 	$(CC_HOST) -std=c11 -Wall -Wextra -Werror -O2 -g -Ifeatures \
 	  -o $@ features/air_assist.c test/host/test_air_assist.c
 
-test: build/test_air_assist
+build/test_gpio_pure: hal/gd32f103/gpio_gd32f103.c hal/gd32f103/gpio_gd32f103.h \
+                     hal/gd32f103/gd32f103.h test/host/test_gpio_pure.c
+	@mkdir -p build
+	$(CC_HOST) -std=c11 -Wall -Wextra -Werror -O2 -g -Ihal/gd32f103 \
+	  -o $@ hal/gd32f103/gpio_gd32f103.c test/host/test_gpio_pure.c
+
+test: build/test_air_assist build/test_gpio_pure
 	@echo "== running host unit tests =="
 	@./build/test_air_assist
+	@./build/test_gpio_pure
 
 # ---- ARM core size probe (compile-only; validates the lean budget) ----
 build/size/%.o: grbl/grbl/%.c
@@ -93,6 +100,32 @@ banner: $(BANNER_BUILD)/firmware.elf
 	@echo "== banner test firmware =="
 	@echo "  artifact: $(BANNER_BUILD)/firmware.bin  (drop on SD as firmware.bin)"
 	@sz=$$(stat -f%z $(BANNER_BUILD)/firmware.bin 2>/dev/null || echo 0); \
+	echo "  size: $$sz B / $(SLOT_BYTES) B slot"; \
+	if [ "$$sz" -le "$(SLOT_BYTES)" ]; then echo "  FITS app slot"; else echo "  OVER BUDGET"; fi
+
+# ---- IO test firmware (M1: GPIO layer + pin-map validation; bench T3 partial) ----
+IOTEST_BUILD  := build/iotest
+IOTEST_SRCS   := hal/gd32f103/startup_gd32f103.s \
+                 hal/gd32f103/system_gd32f103.c \
+                 hal/gd32f103/uart_gd32f103.c \
+                 hal/gd32f103/gpio_gd32f103.c \
+                 hal/board/3018_prover_v2/board_init.c \
+                 test/iotest_main.c
+IOTEST_FLAGS  := -mcpu=cortex-m3 -mthumb -Os -std=gnu11 -g \
+                 -Ihal/gd32f103 -Ihal/board/3018_prover_v2
+
+$(IOTEST_BUILD)/firmware.elf: $(IOTEST_SRCS) $(BANNER_LDS)
+	@mkdir -p $(IOTEST_BUILD)
+	$(CC_ARM) $(IOTEST_FLAGS) -T$(BANNER_LDS) $(IOTEST_SRCS) \
+	  --specs=nano.specs -Wl,--gc-sections -Wl,-Map,$(IOTEST_BUILD)/firmware.map \
+	  -Wl,--print-memory-usage -o $@
+	$(OBJCOPY_ARM) -O binary $@ $(IOTEST_BUILD)/firmware.bin
+	$(SZ_ARM) $@
+
+iotest: $(IOTEST_BUILD)/firmware.elf
+	@echo "== IO test firmware (M1) =="
+	@echo "  artifact: $(IOTEST_BUILD)/firmware.bin  (drop on SD as firmware.bin)"
+	@sz=$$(stat -f%z $(IOTEST_BUILD)/firmware.bin 2>/dev/null || echo 0); \
 	echo "  size: $$sz B / $(SLOT_BYTES) B slot"; \
 	if [ "$$sz" -le "$(SLOT_BYTES)" ]; then echo "  FITS app slot"; else echo "  OVER BUDGET"; fi
 
