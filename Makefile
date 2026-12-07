@@ -10,9 +10,12 @@
 #                  see docs/spec/10_REBUILD_ARCHITECTURE.md)
 #   make clean
 #
-# Decision D-2 (docs/spec/12): grbl/ is an unmodified library; the MCU port
-# surface (main/serial/stepper/eeprom) is replaced by hal/ + drivers/ +
-# features/ and the vendored AVR originals are excluded from the build.
+# Decision D-2 (docs/spec/12): grbl/ is a git submodule of gnea/grbl pinned at
+# bfb67f0 (GRBL 1.1h+3) — an UNMODIFIED library; library sources live at
+# grbl/grbl/ (upstream nests the library in its own grbl/ subdirectory). The
+# MCU port surface (main/serial/stepper/eeprom) is replaced by hal/ + drivers/
+# + features/ and the vendored AVR originals are excluded from the build.
+# See docs/PROVENANCE_grbl.md.
 
 # --- toolchains ---
 # Project-local Arm GNU Toolchain (tools/setup-toolchain.sh -> toolchain/) takes
@@ -42,7 +45,7 @@ GRBL_CORE_GPIO := coolant_control limits probe spindle_control system
 GRBL_CORE_OBJS := $(addprefix build/size/,$(addsuffix .o,$(GRBL_CORE_PORTABLE)))
 
 ARM_FLAGS := -mcpu=cortex-m3 -mthumb -Os -std=gnu11 \
-             -Ihal/gd32f103/avr_compat -Igrbl
+             -Ihal/gd32f103/avr_compat -Igrbl/grbl
 
 .PHONY: all test size banner firmware clean
 all: test
@@ -58,7 +61,7 @@ test: build/test_air_assist
 	@./build/test_air_assist
 
 # ---- ARM core size probe (compile-only; validates the lean budget) ----
-build/size/%.o: grbl/%.c
+build/size/%.o: grbl/grbl/%.c
 	@mkdir -p build/size
 	$(CC_ARM) $(ARM_FLAGS) -c $< -o $@
 

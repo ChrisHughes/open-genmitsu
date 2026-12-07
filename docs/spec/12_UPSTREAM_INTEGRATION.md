@@ -28,8 +28,9 @@
 
 ## 4. Seam policy
 
-1. `grbl/` stays **unmodified** (vendored with a NO-EDIT tag or submodule pinned at
-   `bfb67f0`).
+1. `grbl/` stays **unmodified** — implemented 2026-12-07 as a **git submodule
+   pinned at `bfb67f0`** (library sources at `grbl/grbl/`; provenance +
+   verification: `docs/PROVENANCE_grbl.md`).
 2. All port/feature code lives in `hal/`, `drivers/`, `features/` (`10` §3).
 3. Where an upstream interface is insufficient (`serial.c` ISR assumptions,
    `eeprom.c`, `cpu_map.h`), prefer **shims outside** `grbl/`; minimal documented

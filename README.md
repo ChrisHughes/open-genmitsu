@@ -58,7 +58,7 @@ the functional spec, `docs/spec/04`).
 One-way dependencies; nothing below `features/` knows a board name:
 
 ```
-grbl/               gnea/grbl 1.1h — pinned, UNMODIFIED upstream library (D-2 NO-EDIT)
+grbl/               gnea/grbl 1.1h — git submodule, pinned @ bfb67f0, UNMODIFIED (D-2 NO-EDIT; library at grbl/grbl/)
    ^
 hal/<mcu>/          GD32F103 register-level primitives (startup, clock, GPIO, UART,
    ^                timers, flash) + avr_compat shims so grbl's headers compile for ARM
@@ -69,9 +69,11 @@ drivers/            SD+FAT, panel LCD, serial bridges
 features/           air-assist relay, spindle PWM, ATC, hostlink, UI — hardware-agnostic
 ```
 
-- **grbl is an unmodified library.** The MCU-shaped port surface (`main`, `serial`,
-  `stepper`, `eeprom`, `cpu_map.h`, `config.h`) is replaced by our code *outside*
-  `grbl/`; headers are shadowed via include-path order. See `grbl/PROVENANCE.md`.
+- **grbl is an unmodified library** — a git submodule pinned at `bfb67f0` (never
+  vendored in-tree, so it is structurally obvious the code isn't ours). The
+  MCU-shaped port surface (`main`, `serial`, `stepper`, `eeprom`, `cpu_map.h`,
+  `config.h`) is replaced by our code *outside* `grbl/`; headers are shadowed via
+  include-path order. See `docs/PROVENANCE_grbl.md`.
 - **Board profiles** carry all machine specificity (pins, polarity, capability flags
   like `BOARD_HAS_LIMITS`, `BOARD_HAS_SPINDLE_PWM`, `BOARD_AIR_ASSIST_*`). A new
   machine = a new `hal/board/<board>/` profile, zero feature edits.
@@ -96,6 +98,7 @@ features/           air-assist relay, spindle PWM, ATC, hostlink, UI — hardwar
 ## Building
 
 ```sh
+git submodule update --init       # fetch the pinned gnea/grbl library (grbl/)
 ./tools/setup-toolchain.sh        # fetch Arm GNU Toolchain (newlib) -> toolchain/ (gitignored)
 make test                         # host unit tests (mocked HAL, no hardware)
 make size                         # grbl core ARM size probe vs the 96 KB slot

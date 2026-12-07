@@ -15,7 +15,7 @@ as architectural reference** (grblHAL does not fit the 96 KB app slot on the con
 128 KB GD32F103CBT6 — see below + `docs/spike_grblhal_size.md`).
 
 **Build phase — in progress.** v1 foundation committed (lean, host-only baseline):
-grbl 1.1h vendored unmodified, board profile, air-assist relay feature + 18 host
+grbl 1.1h as an unmodified git submodule, board profile, air-assist relay feature + 18 host
 unit tests, AVR-compat shims, project-local toolchain + Makefile (`make test` /
 `size` / `banner`). **Port-layer first cut landed** (`hal/gd32f103/`: register
 header sourced from ST CMSIS, startup/vector-table, linker @0x6800, SystemInit
@@ -69,7 +69,7 @@ lower-friction base:
 |---|---|
 | `docs/spec/` | the clean-room functional spec (00–14 + README index). Read `README.md` first. This is the contract for the build. |
 | `docs/spike_grblhal_size.md` | grblHAL flash-budget spike + D-3 evidence/decision. |
-| `grbl/` | vendored gnea/grbl 1.1h @ `bfb67f0`, **unmodified** (NO-EDIT; see `grbl/PROVENANCE.md`). |
+| `grbl/` | **git submodule**: gnea/grbl 1.1h @ `bfb67f0`, **unmodified** (NO-EDIT; library at `grbl/grbl/`; see `docs/PROVENANCE_grbl.md`). |
 | `hal/gd32f103/` | GD32F103 HAL: `avr_compat/` shims (so vendored `grbl.h` compiles for ARM); startup/clock/gpio/uart/tim/flash land here. |
 | `hal/board/3018_prover_v2/` | board profile: `board_config.h` capability flags + pin map (spec `04`). |
 | `features/` | hardware-agnostic feature modules: `air_assist.{c,h}` (relay/M4 mapping, mockable seam). |
@@ -163,5 +163,15 @@ documentation, not something to open from here.
   (`hal/gd32f103/`) + banner test firmware; **user flashed it over SD — the stock
   bootloader's SD update chain is proven with our own image** (banner-on-serial boot
   validation pending). See README.md, docs/spike_grblhal_size.md,
-  docs/flashing_runbook.md. Open structural question: grbl is vendored in-tree;
-  consider a submodule pinned at `bfb67f0` (cleaner for an unmodified dep).
+  docs/flashing_runbook.md. **Structural question resolved 2026-12-07: grbl is now
+  a git submodule pinned at `bfb67f0`** (in-tree copy from `fadcbbf` removed after a
+  byte-identical diff vs a fresh upstream clone; provenance doc moved to
+  `docs/PROVENANCE_grbl.md`; build paths now `grbl/grbl/`).
+- 2026-12-07 (bench): banner firmware **confirmed running on the board** — `alive`
+  heartbeat @ exactly 2.0 Hz on /dev/cu.usbserial-10 (boot chain + HSE→PLL 72 MHz +
+  USART1 @115200 all proven; clean text rules out the HSI fallback; image survived a
+  power-cycle reboot). One-shot boot-banner text capture still pending: the board has
+  **no reset button** (CH340 DTR/RTS unpopulated) ⇒ capture the initial serial
+  traffic right after an SD update (the bootloader jumps to app immediately) —
+  runbook updated with the step. `usb_probe.py mon` hardened to survive serial-link
+  loss during power-cycles (uncommitted pending review).

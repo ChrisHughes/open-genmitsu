@@ -14,9 +14,11 @@ update). Configurability policy in `10` §4b is a **hard requirement**: one
 
 ## 2. Build steps
 
-1. **Repo skeleton** per `10` §3: `grbl/` (vendored, NO-EDIT tag), `hal/board/<board>/`,
+1. **Repo skeleton** per `10` §3: `grbl/` (git submodule pinned at `bfb67f0`,
+   NO-EDIT; library at `grbl/grbl/`), `hal/board/<board>/`,
    `hal/`, `drivers/`, `features/`, `tools/`, `docs/`.
-   **Decision D-2 (`12` §7):** grbl vendored **unmodified** as a library; only the
+   **Decision D-2 (`12` §7):** grbl is an **unmodified** library (git submodule
+   pinned at `bfb67f0`); only the
    MCU-shaped port surface (`main, serial, stepper, eeprom, cpu_map, config`) is
    replaced by our GD32 layer.
    **Hardware-agnostic base (`10` §4c):** core/drivers/features never reference pins,
@@ -81,7 +83,7 @@ specs/manifests. Everything else stays in the investigation workspace.
 | From investigation workspace | Into repo | Notes |
 |---|---|---|
 | `genmitsu/spec/` (00–14 + README) | `docs/spec/` | the contract; Ghidra `FUN_*` names are generated symbols, not vendor names — acceptable |
-| `genmitsu/grbl/` @ `bfb67f0` | `grbl/` | upstream, unmodified (NO-EDIT tag) |
+| `genmitsu/grbl/` @ `bfb67f0` | `grbl/` | upstream **git submodule**, unmodified (pinned `bfb67f0`; see `docs/PROVENANCE_grbl.md`) |
 | `AGENTS.md` | repo-root `AGENTS.md` | adapt paths; keep hard rules (evidence, clean-room, motion safety, config-not-guesses, HW-agnostic base) |
 | `genmitsu/analysis/usb_probe.py`, `bench_seq.py` | `tools/bench/` | our stdlib-only bench tooling for T1–T8 verification |
 
