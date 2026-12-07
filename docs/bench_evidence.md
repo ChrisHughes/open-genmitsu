@@ -35,6 +35,18 @@ recorded; owner's T3 limit-switch test follows to establish trigger polarity +
 main-rail behavior. `PR:1` probe idle high; `AIR:0` output idle low after the
 self-test (relay off).
 
+**Owner follow-up (same session, PSU-on testing):** X/Y/Z limit switches
+**confirmed working: normal = 0, triggered = 1** (PSU must be on for the switch
+circuit — consistent with the rail-powered opto input stage; USB-only cannot
+actuate them). E-stop ("ES does not work") and probe ("does not work") reported
+unresponsive — clarification pending (PSU-on? ES stuck value while pressing?
+probe actuation method?). **ES prime suspect: PB4 = NJTRST pin** — if the
+SWJ_CFG release write did not take, ES sticks at 1 (NJTRST internal pull-up)
+regardless of the button; the rebuilt iotest now prints the AFIO_MAPR/SWJ_CFG
+readback (`[diag]` boot line) as the decisive check. Probe (PC0) is NOT a JTAG
+pin → most likely the rail-powered circuit or the actuation method. Air-toggle
+method answered: `usb_probe.py send a --port ...`.
+
 ## 2026-12-07 — banner boot text captured on /dev/cu.usbserial-10 (12:09:30)
 
 **Method:** SD update of `build/banner/firmware.bin` (1,156 B) via the stock
