@@ -158,6 +158,71 @@ static void sweep_swj(void)
   uart1_send_string("[swj] sweep done; restored SWJ_CFG=011 + PB4 config\r\n");
 }
 
+/* 'u' — pull test for the stuck inputs (ES/PB4, PR/PC0): read each pin with
+   pull-up, then pull-down, input config. A free, undriven pin follows the
+   config (PU=1, PD=0); a pin held high by an external driver OR by NJTRST
+   ownership stays 1 in both. Discriminates "input circuit not reaching the
+   pin" from "pin held high". Non-destructive (inputs only). 2026-12-07. */
+static void pull_test(void)
+{
+  uart1_send_string("[pull] ES(PB4)/PR(PC0): pull-up vs pull-down\r\n");
+
+  gpio_configure(GPIO_PORT_B, BOARD_ESTOP_PIN, GPIO_MODE_INPUT_PU);
+  bool es_pu = gpio_read(GPIO_PORT_B, BOARD_ESTOP_PIN);
+  gpio_configure(GPIO_PORT_B, BOARD_ESTOP_PIN, GPIO_MODE_INPUT_PD);
+  bool es_pd = gpio_read(GPIO_PORT_B, BOARD_ESTOP_PIN);
+  uart1_send_string("[pull] ES(PB4): PU="); send_bool(es_pu);
+  uart1_send_string(" PD="); send_bool(es_pd);
+  uart1_send_string(es_pu && !es_pd ? "  -> pin FREE + undriven (input circuit not reaching PB4)\r\n"
+                   : (es_pu && es_pd) ? "  -> pin HELD HIGH (external driver, or NJTRST ownership)\r\n"
+                                      : "  -> unexpected\r\n");
+
+  gpio_configure(GPIO_PORT_C, BOARD_PROBE_PIN, GPIO_MODE_INPUT_PU);
+  bool pr_pu = gpio_read(GPIO_PORT_C, BOARD_PROBE_PIN);
+  gpio_configure(GPIO_PORT_C, BOARD_PROBE_PIN, GPIO_MODE_INPUT_PD);
+  bool pr_pd = gpio_read(GPIO_PORT_C, BOARD_PROBE_PIN);
+  uart1_send_string("[pull] PR(PC0): PU="); send_bool(pr_pu);
+  uart1_send_string(" PD="); send_bool(pr_pd);
+  uart1_send_string(pr_pu && !pr_pd ? "  -> pin FREE + undriven (probe circuit not reaching PC0)\r\n"
+                    : (pr_pu && pr_pd) ? "  -> pin HELD HIGH (external driver)\r\n"
+                                       : "  -> unexpected\r\n");
+
+  /* restore the normal pull-up configs */
+  gpio_configure(GPIO_PORT_B, BOARD_ESTOP_PIN, GPIO_MODE_INPUT_PU);
+  gpio_configure(GPIO_PORT_C, BOARD_PROBE_PIN, GPIO_MODE_INPUT_PU);
+}
+
+/* 'x' — aux-enable experiment: spec 04 flags PB9 ("aux output — 2nd CS?
+   power?") and PB1 ("aux output candidate (buzzer/relay?)") as low-confidence
+   vendor-driven outputs. If the E-stop/probe input stage has an enable the
+   stock fw asserts (and we don't), ES/PR come alive at the right combination.
+   Drives both pins through all 4 levels, reporting ES/PR after each. The
+   vendor fw configures PB9/PB1 as outputs (FUN_0801473C / FUN_08015544), so
+   this is vendor-consistent; no motion risk (neither is a step line we pulse;
+   PB1 is the provisional X-dir candidate — held steady, no pulses). */
+static void enable_test(void)
+{
+  uart1_send_string("[en] PB9/PB1 enable sweep — watch ES/PR (press E-stop any time)\r\n");
+  gpio_configure(GPIO_PORT_B, 9, GPIO_MODE_OUTPUT_PP);   /* spec 04: PB9 aux/"power?" */
+  gpio_configure(GPIO_PORT_B, 1, GPIO_MODE_OUTPUT_PP);   /* spec 04: PB1 aux candidate */
+  for (unsigned combo = 0; combo < 4; combo++) {
+    bool pb1 = (combo & 0x1UL) != 0;
+    bool pb9 = (combo & 0x2UL) != 0;
+    gpio_write(GPIO_PORT_B, 1, pb1);
+    gpio_write(GPIO_PORT_B, 9, pb9);
+    delay_ms(50);
+    uart1_send_string("[en] PB1="); send_bool(pb1);
+    uart1_send_string(" PB9="); send_bool(pb9);
+    uart1_send_string("  ES="); send_bool(gpio_read(GPIO_PORT_B, BOARD_ESTOP_PIN));
+    uart1_send_string(" PR="); send_bool(gpio_read(GPIO_PORT_C, BOARD_PROBE_PIN));
+    uart1_send_string("\r\n");
+    delay_ms(400);
+  }
+  gpio_write(GPIO_PORT_B, 1, false);
+  gpio_write(GPIO_PORT_B, 9, false);
+  uart1_send_string("[en] sweep done; PB1/PB9 left low\r\n");
+}
+
 static void poll_rx(void)
 {
   while (uart1_available()) {
@@ -170,6 +235,10 @@ static void poll_rx(void)
       selftest_bop_bc();
     } else if (c == 'j') {
       sweep_swj();
+    } else if (c == 'u') {
+      pull_test();
+    } else if (c == 'x') {
+      enable_test();
     } else if (c == 'r') {
       /* Software reset (NVIC AIRCR SYSRESETREQ): reruns the FULL boot chain
          (vendor bootloader -> app) WITHOUT touching USB power, so `mon`
@@ -181,7 +250,7 @@ static void poll_rx(void)
       AIRCR = AIRCR_VECTKEY | AIRCR_SYSRESETREQ;
       for (;;) { /* not reached — the reset takes effect within cycles */ }
     } else if (c == 'h') {
-      uart1_send_string("[help] 'a' air | 's' self-test | 'j' SWJ sweep | 'r' reset | 500 ms pin report\r\n");
+      uart1_send_string("[help] 'a' air | 's' self-test | 'j' SWJ sweep | 'u' pull test | 'x' enable sweep | 'r' reset | 500 ms pin report\r\n");
     }
   }
 }
@@ -192,7 +261,7 @@ int main(void)
   board_init_io();
 
   uart1_send_string("\r\n=== open-genmitsu IO test (M1) ===\r\n");
-  uart1_send_string("GD32F103 @ 72 MHz | raw pin levels | 'h'=help 'a'=air 's'=selftest 'j'=swj 'r'=reset\r\n");
+  uart1_send_string("GD32F103 @ 72 MHz | raw pin levels | 'h'=help 'a'=air 's'=selftest 'j'=swj 'u'=pull 'x'=enable 'r'=reset\r\n");
   report_boot_diagnostics();
   selftest_bop_bc();
 

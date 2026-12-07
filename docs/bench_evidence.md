@@ -3,6 +3,43 @@
 Measurements backing spec/AGENTS claims (hard rule #1: evidence or it didn't happen).
 Newest first. Each entry: date, method, raw capture, what it proves.
 
+## 2026-12-07 — iotest diagnostic round: SWJ writes rejected; ES/PR still stuck (14:34–14:36)
+
+**Method:** SD update of the diagnostic iotest; `mon 90` capture; then `mon 30 j`
+SWJ sweep (owner tapped E-stop each 3 s window). PSU on throughout.
+
+**Capture (abridged):**
+
+```
+[diag] RCC_APB2ENR=0x0000401D            <- AFIO+IOPA/B/C+USART1 all on
+[diag] AFIO_MAPR=0x00000000  SWJ_CFG(26:24)=0  CHECK
+[diag] PB4 CRL nibble=8  OK   [diag] PC0 CRL nibble=8  OK
+[selftest] RESULT: PASS (BOP/BC confirmed)
+X:0 Y:0 Z:0 ES:1 PR:1 AIR:0
+[swj] enc=0 readback=0 ES=1 -> unchanged
+[swj] enc=1 readback=1 ES=1 -> unchanged
+[swj] enc=2 readback=1 ES=1 -> unchanged
+[swj] enc=3 readback=1 ES=1 -> unchanged
+```
+
+**Reading:**
+
+- Clocks + pin configs verified on-chip (RCC 0x401D; PB4/PC0 nibbles 0x8) —
+  our side is clean for both stuck inputs.
+- **AFIO_MAPR readback forensics:** the boot-time SWJ_CFG=011 write did not take
+  (readback 0x00000000). In the sweep, writing 0x01000000 (bit 24) sticks
+  (readback 1), while 0x02000000 / 0x03000000 are rejected (register keeps its
+  previous value). So the STM32F103-style SWJ_CFG=011 release never took effect
+  on this GD32, and sweep states 2/3 were never actually tested. GD32
+  AFIO_MAPR layout / SWJ handling differs from the STM32 assumption (ledger
+  A10 — GD32 UM / library cross-check pending).
+- ES unchanged in every window + PR stuck despite stock-fw-identical actuation
+  → JTAG alone cannot explain both (PC0 is not a JTAG pin).
+- **Next experiments (new iotest commands):** `u` pull test (PU vs PD readback —
+  discriminates "input circuit not driving the pin" from "pin held high");
+  `x` PB9/PB1 enable sweep (spec 04 low-confidence aux/power outputs — tests
+  the missing-input-stage-enable hypothesis that would explain ES+PR together).
+
 ## 2026-12-07 — iotest M1 bench run: BOP/BC layout + JTAG release confirmed (12:29:48)
 
 **Method:** SD update of `build/iotest/firmware.bin` (2,352 B) via the stock
