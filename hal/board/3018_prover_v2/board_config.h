@@ -1,0 +1,121 @@
+/*
+  board_config.h — board profile: GD32F103CBT6 "3018-ProVer-V2"-class controller.
+
+  Hardware-agnostic base policy (docs/spec/10 §4b/§4c): all machine/MCU
+  specificity lives here; feature/driver code reads *capabilities*, never pin
+  literals or peripheral bases. A new machine = a new hal/board/<board>/
+  profile with zero feature edits.
+
+  Pin assignments cite docs/spec/04_PINOUT_GPIO_MAP.md. The step/dir split is
+  PARTIALLY UNRESOLVED (ledger A2/A13; bench test T1 in spec 14 §4) — the
+  per-axis STEP_PIN/DIR_PIN + polarity + SWAP_STEP_DIR knobs make a wrong
+  split a one-line config flip, never a wiring guess (spec 10 §4b safety net).
+
+  Pure #defines (no register types) so this header compiles on the host for
+  unit tests as well as on the target.
+
+  Part of open-genmitsu. GPLv3.
+*/
+#ifndef BOARD_CONFIG_H
+#define BOARD_CONFIG_H
+
+/* ---- MCU identity / resources (ledger A15: GD32F103CBT6 confirmed) ---- */
+#define BOARD_NAME        "3018-ProVer-V2 (GD32F103CBT6)"
+#define BOARD_MCU         "GD32F103CBT6"
+#define BOARD_FLASH_BYTES 131072   /* 128 KB */
+#define BOARD_SRAM_BYTES  20480    /* 20 KB */
+#define BOARD_AXIS_COUNT  3
+
+/* App slot behind the vendor bootloader (docs/spec/00 §3, 01 §6): */
+#define BOARD_APP_FLASH_ORIGIN 0x08006800UL
+#define BOARD_APP_SLOT_BYTES   96256UL   /* 0x17800: 0x08006800..0x0801DFFF */
+
+/* ---- Feature capabilities (grblHAL-style capability flags) ---- */
+#define BOARD_HAS_LIMITS       1
+#define BOARD_HAS_PROBE        1
+#define BOARD_HAS_ESTOP        1
+#define BOARD_HAS_SPINDLE_PWM  1
+#define BOARD_HAS_AIR_ASSIST   1
+#define BOARD_HAS_SD           0   /* v1 host-only: SD lives on the offline-controller add-on (v2) */
+#define BOARD_HAS_PANEL        0   /* offline controller = add-on (v2) */
+#define BOARD_HAS_HOSTLINK     0   /* v2 */
+#define BOARD_HAS_ATC          0   /* v1: basic M6 only; rich ATC = v3 */
+
+/* ---- Confirmed safety / IO pins (docs/spec/04 §3, §4c) ---- */
+/* Limit switches X/Y/Z — pull-up inputs, inverted ($5=1, NC switches). */
+#define BOARD_LIMIT_X_PORT 'B'
+#define BOARD_LIMIT_X_PIN  6
+#define BOARD_LIMIT_Y_PORT 'B'
+#define BOARD_LIMIT_Y_PIN  7
+#define BOARD_LIMIT_Z_PORT 'B'
+#define BOARD_LIMIT_Z_PIN  8
+/* E-stop — PB4, normally-closed, active-low. */
+#define BOARD_ESTOP_PORT   'B'
+#define BOARD_ESTOP_PIN    4
+/* Probe — PC0. */
+#define BOARD_PROBE_PORT   'C'
+#define BOARD_PROBE_PIN    0
+/* Spindle / laser PWM — PA8 (TIM1_CH1). */
+#define BOARD_SPINDLE_PWM_PORT 'A'
+#define BOARD_SPINDLE_PWM_PIN  8
+/* Air-assist / direction-reverse relay — PA11. */
+#define BOARD_AIR_ASSIST_PORT 'A'
+#define BOARD_AIR_ASSIST_PIN  11
+
+/* ---- Communications ---- */
+/* USART1 (CH340 USB-serial, host) — PA9 TX / PA10 RX @ 115200. */
+#define BOARD_HOST_UART_PORT   'A'
+#define BOARD_HOST_UART_TX     9
+#define BOARD_HOST_UART_RX     10
+#define BOARD_HOST_UART_BAUD   115200
+/* USART3 (offline-controller / wifi header) — PB10 TX / PB11 RX @ 9600 (v2). */
+#define BOARD_PANEL_UART_PORT  'B'
+#define BOARD_PANEL_UART_TX    10
+#define BOARD_PANEL_UART_RX    11
+#define BOARD_PANEL_UART_BAUD  9600
+/* SD (SPI2) — PB12 CS / PB13 SCK / PB14 MISO / PB15 MOSI (v2). */
+#define BOARD_SD_SPI_PORT  'B'
+#define BOARD_SD_CS_PIN    12
+#define BOARD_SD_SCK_PIN   13
+#define BOARD_SD_MISO_PIN  14
+#define BOARD_SD_MOSI_PIN  15
+
+/* ---- Step / dir — PROVISIONAL (ledger A2/A13; resolve via bench T1, spec 14 §4) ----
+   Confirmed traces: X step = PA2; Y owns the PA4 + PA15 pair; Z signal = PA5.
+   The X/Z second signals and the PA4-vs-PA15 step/dir order are unresolved.
+   PA3 is excluded (board-NC, variant-shared firmware). The polarity/swap knobs
+   below make a wrong assignment a one-line flip. */
+#define BOARD_STEP_DIR_PROVISIONAL 1
+
+#define BOARD_X_STEP_PORT 'A'
+#define BOARD_X_STEP_PIN  2      /* traced: 6N137 opto -> X driver gate */
+#define BOARD_X_DIR_PORT  'B'    /* TBD: PB1/PB9/PA0/PA1 candidates */
+#define BOARD_X_DIR_PIN   1
+
+#define BOARD_Y_STEP_PORT 'A'    /* TBD: PA4 vs PA15 order unresolved */
+#define BOARD_Y_STEP_PIN  4
+#define BOARD_Y_DIR_PORT  'A'
+#define BOARD_Y_DIR_PIN   15
+
+#define BOARD_Z_STEP_PORT 'A'    /* traced: 817 opto -> Z driver */
+#define BOARD_Z_STEP_PIN  5
+#define BOARD_Z_DIR_PORT  'A'    /* TBD */
+#define BOARD_Z_DIR_PIN   0      /* TBD candidate PA0 */
+
+/* Polarity / swap knobs (spec 10 §4b): a wrong split = one-line flip. */
+#define BOARD_STEP_ACTIVE_HIGH 1
+#define BOARD_DIR_ACTIVE_HIGH  1
+#define BOARD_X_SWAP_STEP_DIR  0
+#define BOARD_Y_SWAP_STEP_DIR  0
+#define BOARD_Z_SWAP_STEP_DIR  0
+/* Ledger A14: Z direction inverted on this machine (operator inverts Z in Candle). */
+#define BOARD_Z_DIR_INVERTED   1
+
+/* ---- Air-assist default mode for this board ----
+   Id maps to air_assist_mode_t; kept as a plain int so hal/board/ does not
+   depend on features/. 2 = AIR_ASSIST_RELAY_FWD_REV — this board re-uses the
+   air-assist output as a direction-reverse relay (M4 drives it). Wired in the
+   feature-init layer (v1 port surface). */
+#define BOARD_AIR_ASSIST_DEFAULT_MODE_ID 2
+
+#endif /* BOARD_CONFIG_H */

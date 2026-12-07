@@ -1,0 +1,64 @@
+# Root Makefile — open-genmitsu lean firmware (GD32F103CBT6, 128 KB / 20 KB).
+#
+# Targets:
+#   make test      build + run host unit tests (mocked HAL — no hardware)
+#   make size      compile the grbl core for Cortex-M3 (-Os) and report flash
+#                  usage vs the 96,256 B vendor-bootloader app slot
+#   make firmware  full target build (requires the GD32 port layer — WIP;
+#                  see docs/spec/10_REBUILD_ARCHITECTURE.md)
+#   make clean
+#
+# Decision D-2 (docs/spec/12): grbl/ is an unmodified library; the MCU port
+# surface (main/serial/stepper/eeprom) is replaced by hal/ + drivers/ +
+# features/ and the vendored AVR originals are excluded from the build.
+
+CC_HOST ?= cc
+CC_ARM  ?= arm-none-eabi-gcc
+SZ_ARM  ?= arm-none-eabi-size
+
+SLOT_BYTES := 96256          # app slot 0x08006800..0x0801DFFF (spec 00 §3)
+
+# MCU-agnostic grbl core files that compile for ARM as-is (D-2: kept verbatim).
+# The port surface (main/serial/stepper/eeprom) is excluded — we replace it.
+# GRBL_CORE_GPIO below still need a cpu_map.h GPIO-compat layer (they do direct
+# AVR DDR/PORT/PIN manipulation); see docs/spike_grblhal_size.md + AGENTS.md.
+GRBL_CORE_PORTABLE := gcode jog motion_control nuts_bolts planner print \
+                      protocol report settings
+GRBL_CORE_GPIO := coolant_control limits probe spindle_control system
+GRBL_CORE_OBJS := $(addprefix build/size/,$(addsuffix .o,$(GRBL_CORE_PORTABLE)))
+
+ARM_FLAGS := -mcpu=cortex-m3 -mthumb -Os -std=gnu11 \
+             -Ihal/gd32f103/avr_compat -Igrbl
+
+.PHONY: all test size firmware clean
+all: test
+
+# ---- host unit tests (mocked HAL) ----
+build/test_air_assist: features/air_assist.c features/air_assist.h test/host/test_air_assist.c
+	@mkdir -p build
+	$(CC_HOST) -std=c11 -Wall -Wextra -Werror -O2 -g -Ifeatures \
+	  -o $@ features/air_assist.c test/host/test_air_assist.c
+
+test: build/test_air_assist
+	@echo "== running host unit tests =="
+	@./build/test_air_assist
+
+# ---- ARM core size probe (compile-only; validates the lean budget) ----
+build/size/%.o: grbl/%.c
+	@mkdir -p build/size
+	$(CC_ARM) $(ARM_FLAGS) -c $< -o $@
+
+size: $(GRBL_CORE_OBJS)
+	@echo "== grbl 1.1h portable core compiled for Cortex-M3 (-Os) =="
+	@$(SZ_ARM) $(GRBL_CORE_OBJS) | tail -1
+	@echo "note: +5 GPIO files (coolant_control limits probe spindle_control system)"
+	@echo "      need the cpu_map.h GPIO-compat layer before they compile."
+	@echo "app-slot budget: $(SLOT_BYTES) B  (core only; + port layer + features)"
+
+firmware:
+	@echo "firmware: TODO — requires the GD32 port layer (hal/gd32f103 startup/"
+	@echo "  clock/gpio/uart/tim/flash + drivers + features wiring). See docs/spec/10."
+	@exit 1
+
+clean:
+	rm -rf build
