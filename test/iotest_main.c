@@ -170,8 +170,18 @@ static void poll_rx(void)
       selftest_bop_bc();
     } else if (c == 'j') {
       sweep_swj();
+    } else if (c == 'r') {
+      /* Software reset (NVIC AIRCR SYSRESETREQ): reruns the FULL boot chain
+         (vendor bootloader -> app) WITHOUT touching USB power, so `mon`
+         captures the boot output live. Bench dev aid: this board has no
+         reset button, and a power-cycle re-enumerates the CH340 (~1 s) long
+         after the boot-time diagnostics have printed. Use: `mon 60 r`. */
+      uart1_send_string("[cmd] software reset — boot chain rerunning\r\n");
+      delay_ms(5);
+      AIRCR = AIRCR_VECTKEY | AIRCR_SYSRESETREQ;
+      for (;;) { /* not reached — the reset takes effect within cycles */ }
     } else if (c == 'h') {
-      uart1_send_string("[help] 'a' air | 's' self-test | 'j' SWJ sweep | 500 ms pin report\r\n");
+      uart1_send_string("[help] 'a' air | 's' self-test | 'j' SWJ sweep | 'r' reset | 500 ms pin report\r\n");
     }
   }
 }
@@ -182,7 +192,7 @@ int main(void)
   board_init_io();
 
   uart1_send_string("\r\n=== open-genmitsu IO test (M1) ===\r\n");
-  uart1_send_string("GD32F103 @ 72 MHz | raw pin levels | 'h'=help 'a'=air 's'=selftest 'j'=swj sweep\r\n");
+  uart1_send_string("GD32F103 @ 72 MHz | raw pin levels | 'h'=help 'a'=air 's'=selftest 'j'=swj 'r'=reset\r\n");
   report_boot_diagnostics();
   selftest_bop_bc();
 

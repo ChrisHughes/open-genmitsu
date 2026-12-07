@@ -38,6 +38,11 @@
 #define SYSTICK_CTRL_CLKSOURCE (1UL << 2)
 #define SYSTICK_CTRL_COUNTFLAG (1UL << 16)
 
+/* Application interrupt/reset control (SCS) — software system reset. */
+#define AIRCR              (*(volatile uint32_t *)(SCS_BASE + 0x0D0CUL))
+#define AIRCR_VECTKEY      (0x05FAUL << 16)
+#define AIRCR_SYSRESETREQ  (1UL << 2)
+
 /* ---- RCC (clock control) ---- */
 #define RCC_BASE             0x40021000UL
 #define RCC_CR               (*(volatile uint32_t *)(RCC_BASE + 0x00UL))
