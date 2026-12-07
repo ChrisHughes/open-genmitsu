@@ -47,6 +47,15 @@ GRBL_CORE_OBJS := $(addprefix build/size/,$(addsuffix .o,$(GRBL_CORE_PORTABLE)))
 ARM_FLAGS := -mcpu=cortex-m3 -mthumb -Os -std=gnu11 \
              -Ihal/gd32f103/avr_compat -Igrbl/grbl
 
+# Header dependencies so header-only changes trigger rebuilds. The elf rules
+# compile several sources in ONE gcc invocation, so -MMD .d generation would
+# scatter .d files into the source tree — use explicit wildcard deps instead.
+HAL_HDRS   := $(wildcard hal/gd32f103/*.h) \
+              $(wildcard hal/gd32f103/avr_compat/*.h) \
+              $(wildcard hal/gd32f103/avr_compat/*/*.h)
+BOARD_HDRS := $(wildcard hal/board/*/*.h)
+GRBL_HDRS  := $(wildcard grbl/grbl/*.h)
+
 .PHONY: all test size banner iotest firmware clean
 all: test
 
@@ -68,7 +77,7 @@ test: build/test_air_assist build/test_gpio_pure
 	@./build/test_gpio_pure
 
 # ---- ARM core size probe (compile-only; validates the lean budget) ----
-build/size/%.o: grbl/grbl/%.c
+build/size/%.o: grbl/grbl/%.c $(GRBL_HDRS) $(HAL_HDRS)
 	@mkdir -p build/size
 	$(CC_ARM) $(ARM_FLAGS) -c $< -o $@
 
@@ -88,7 +97,7 @@ BANNER_SRCS  := hal/gd32f103/startup_gd32f103.s \
                 test/banner_main.c
 BANNER_FLAGS := -mcpu=cortex-m3 -mthumb -Os -std=gnu11 -g -Ihal/gd32f103
 
-$(BANNER_BUILD)/firmware.elf: $(BANNER_SRCS) $(BANNER_LDS)
+$(BANNER_BUILD)/firmware.elf: $(BANNER_SRCS) $(BANNER_LDS) $(HAL_HDRS)
 	@mkdir -p $(BANNER_BUILD)
 	$(CC_ARM) $(BANNER_FLAGS) -T$(BANNER_LDS) $(BANNER_SRCS) \
 	  --specs=nano.specs -Wl,--gc-sections -Wl,-Map,$(BANNER_BUILD)/firmware.map \
@@ -114,7 +123,7 @@ IOTEST_SRCS   := hal/gd32f103/startup_gd32f103.s \
 IOTEST_FLAGS  := -mcpu=cortex-m3 -mthumb -Os -std=gnu11 -g \
                  -Ihal/gd32f103 -Ihal/board/3018_prover_v2
 
-$(IOTEST_BUILD)/firmware.elf: $(IOTEST_SRCS) $(BANNER_LDS)
+$(IOTEST_BUILD)/firmware.elf: $(IOTEST_SRCS) $(BANNER_LDS) $(HAL_HDRS) $(BOARD_HDRS)
 	@mkdir -p $(IOTEST_BUILD)
 	$(CC_ARM) $(IOTEST_FLAGS) -T$(BANNER_LDS) $(IOTEST_SRCS) \
 	  --specs=nano.specs -Wl,--gc-sections -Wl,-Map,$(IOTEST_BUILD)/firmware.map \
