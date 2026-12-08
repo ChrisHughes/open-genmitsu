@@ -3,6 +3,29 @@
 Measurements backing spec/AGENTS claims (hard rule #1: evidence or it didn't happen).
 Newest first. Each entry: date, method, raw capture, what it proves.
 
+## 2026-12-07 — E-stop hold + pull tests post-fix: PB4 held HIGH, operator's switch not affecting it (15:58)
+
+**Capture (owner-run, post-fix image md5 4dda2e04…, PSU on):**
+
+```
+15:58:14 [pull] ES(PB4): PU=1 PD=1  -> pin HELD HIGH (external driver, or NJTRST ownership)
+15:58:14 [pull] PR(PC0): PU=1 PD=0  -> pin FREE + undriven
+```
+
+Plus (Test 1): the E-stop — a **2-pin latching switch (reset mechanism) on a board
+header, connected to the real CNC machine** — pressed and HELD 3 s → `ES=1`
+throughout (no change).
+
+**Reading:** post-fix (SWJ_CFG=010 confirmed by `[diag]`), PB4 is **NOT floating** —
+it is held HIGH by something stronger than the internal ~40 k pull-down (PD=1).
+Candidates: (a) the board's E-stop input circuit / machine loop driving it HIGH
+(healthy, loop closed), or (b) NJTRST still holding it despite the 010 register.
+The operator's E-stop switch does **not** change PB4 → it is not opening PB4's path
+(wrong header / not in the net / switch wiring). PR (PC0) remains floating.
+**Next:** circuit mapping (operator offered) + a multimeter test on the E-stop input
+pin while actuating the switch — distinguishes "switch not in path" (voltage
+unchanged) from "PB4 not read" (voltage changes but ES doesn't follow).
+
 ## 2026-12-07 — SWJ release fix CONFIRMED on hardware (15:21:45)
 
 **Capture (owner-run, post-fix image md5 4dda2e04…):**
