@@ -10,6 +10,21 @@ board_config corrected (E-stop→PB2, probe→PB3), the owner actuated both on t
 bench and **ES and PR both responded** (toggle on actuation). The corrected pins
 are confirmed working.
 
+**Actuation capture (16:31, owner-run):**
+
+```
+16:31:28 'X:0 Y:0 Z:0 ES:0 PR:0 AIR:0'
+16:31:29 'X:0 Y:0 Z:0 ES:1 PR:0 AIR:0'
+16:31:46 'X:0 Y:0 Z:0 ES:0 PR:0 AIR:0'
+16:31:46 'X:0 Y:0 Z:0 ES:0 PR:1 AIR:0'
+```
+
+**Polarity:** rest = 0, actuated = 1 — the same convention as the limits
+("normal 0 → triggered 1"); the input circuits share one topology (pulled to 0
+at rest, released to 1 by the pull-up on actuation). M2 builds io_state + the
+$5/$6 invert + the E-stop active-level logic around this measured polarity (the
+spec's old PB4 wording "0 ⇒ activated" described the wrong pin — opposite level).
+
 **Pins:** E-stop = PB2 (LQFP48 pin 20), probe = PB3 (LQFP48 pin 39) — owner
 physical trace of the opto-isolator outputs + GD32F103xx datasheet Table 2-8 +
 bench verification. Supersedes spec 04 §3's PB4 (E-stop) / PC0 (probe), wrong for

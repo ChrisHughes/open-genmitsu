@@ -93,27 +93,31 @@
 #define BOARD_SD_MISO_PIN  14
 #define BOARD_SD_MOSI_PIN  15
 
-/* ---- Step / dir — PROVISIONAL (ledger A2/A13; resolve via bench T1, spec 14 §4) ----
-   Confirmed traces: X step = PA2; Y owns the PA4 + PA15 pair; Z signal = PA5.
-   The X/Z second signals and the PA4-vs-PA15 step/dir order are unresolved.
-   PA3 is excluded (board-NC, variant-shared firmware). The polarity/swap knobs
-   below make a wrong assignment a one-line flip. */
-#define BOARD_STEP_DIR_PROVISIONAL 1
+/* ---- Step / dir — RESOLVED (T1, owner 48-pin stepper-side trace, 2026-12-07) ----
+   X step=PA2/dir=PA5, Y step=PA3/dir=PA6, Z step=PA4/dir=PA7 (clean pattern:
+   steps PA2/3/4, dirs PA5/6/7). Supersedes the provisional spec 04 §4b trace
+   (which had PA6/PA7 as HC245 panel bus, PA3 board-NC, PA4/PA5 as Y/Z signals);
+   owner's fresh trace is authoritative + anchored by PA2=X-step (the one
+   high-confidence spec observation — 6N137 high-speed opto = pulse line).
+   Spec 04 §4b/§4c + ledger A2/A13 reconciliation pending; real HC245 panel-bus
+   pins -> re-identify in v2. Polarity/swap knobs below still provisional
+   (T2 / motion-verify). */
+#define BOARD_STEP_DIR_PROVISIONAL 0
 
 #define BOARD_X_STEP_PORT 'A'
-#define BOARD_X_STEP_PIN  2      /* traced: 6N137 opto -> X driver gate */
-#define BOARD_X_DIR_PORT  'B'    /* TBD: PB1/PB9/PA0/PA1 candidates */
-#define BOARD_X_DIR_PIN   1
+#define BOARD_X_STEP_PIN  2
+#define BOARD_X_DIR_PORT  'A'
+#define BOARD_X_DIR_PIN   5
 
-#define BOARD_Y_STEP_PORT 'A'    /* TBD: PA4 vs PA15 order unresolved */
-#define BOARD_Y_STEP_PIN  4
+#define BOARD_Y_STEP_PORT 'A'
+#define BOARD_Y_STEP_PIN  3
 #define BOARD_Y_DIR_PORT  'A'
-#define BOARD_Y_DIR_PIN   15
+#define BOARD_Y_DIR_PIN   6
 
-#define BOARD_Z_STEP_PORT 'A'    /* traced: 817 opto -> Z driver */
-#define BOARD_Z_STEP_PIN  5
-#define BOARD_Z_DIR_PORT  'A'    /* TBD */
-#define BOARD_Z_DIR_PIN   0      /* TBD candidate PA0 */
+#define BOARD_Z_STEP_PORT 'A'
+#define BOARD_Z_STEP_PIN  4
+#define BOARD_Z_DIR_PORT  'A'
+#define BOARD_Z_DIR_PIN   7
 
 /* Polarity / swap knobs (spec 10 §4b): a wrong split = one-line flip. */
 #define BOARD_STEP_ACTIVE_HIGH 1
