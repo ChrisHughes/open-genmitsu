@@ -131,6 +131,17 @@
 #define BOARD_Z_DIR_PORT  'A'
 #define BOARD_Z_DIR_PIN   7
 
+/* ---- Stepper driver chain (owner hardware trace + public datasheets,
+   2026-12-08): MCU step PA2/3/4 -> opto-isolator -> NE555 one-shot (one per
+   axis, on this board) -> Toshiba TB6S109-class bipolar stepper driver
+   (owner-reported via Google; confirm the exact part from the chip marking)
+   -> NEMA 17 stepper (1.3 A). Per dirty-agent Q12 the 555 monostable reshapes
+   the step pulse, so the MCU pulse mainly needs to reliably TRIGGER it; the
+   firmware matches the stock $0-us pulse width (default 10 us - proven safe on
+   this hardware; dirty-agent Q10/Q12). PA15 enables the opto-isolator rail
+   (below): no motion without it. Bench note: drivers are heatsunk / thermally
+   limited - avoid max-feed or stall bench runs (owner 2026-12-08). ---- */
+
 /* ---- Stepper driver enable — PA15 (dirty-agent Q11, 2026-12-07) ----
    Motion-start FUN_08012F68 drives PA15 (level = $4). PA15 = grbl's native
    STEPPERS_DISABLE pin: grbl 1.1h $4 = "step-enable invert" (settings.c case 4
@@ -138,8 +149,9 @@
    cpu_map layer just defines STEPPERS_DISABLE_* for PA15 — NO remap (the earlier
    "vendor renamed $4" idea was a misread; $4/$5/$6 match grbl 1.1h natively).
    PA15 = JTDI on LQFP48 -> requires the SWJ release (same as PB3/probe).
-   Hardware-only open: confirm the board actually wires PA15 -> driver enable
-   (firmware intent = enable; the superseded bench trace called PA15 "second Y"). */
+   Board routing owner-confirmed 2026-12-08: PA15 = the stepper-opto enable
+   rail — no stepper moves without it (the superseded bench trace's "second Y"
+   was a misread). grbl de-energises it on alarm/e-stop (st_go_idle). */
 #define BOARD_HAS_STEP_ENABLE 1
 #define BOARD_STEP_ENABLE_PORT 'A'
 #define BOARD_STEP_ENABLE_PIN  15
