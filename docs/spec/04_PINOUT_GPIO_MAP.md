@@ -29,9 +29,15 @@ pull-up (side-effect ODR=1), `0x28` = input pull-down (ODR=0).
 | PA9 | AF-PP 50 M | USART1 TX (CH340) | `FUN_0800B780` mask 0x200 | high |
 | PA10 | AF-PP 50 M | USART1 RX (CH340) | `FUN_0800B780` mask 0x400 | high |
 | PA11 | output PP | **air assist / pump relay** (stock M3/M4+M8 coupled) | `FUN_0800936A` mask 0x800 cfg 0x10; `FUN_0800935C` clears; `FUN_080093B6` reads | high |
-| PA2/PA3/PA4/PA15 | output PP | **step/dir pin candidates** (stepper GPIO init) | `FUN_0801350A` masks 0x8000, 0x001c | med (table runtime-built) |
+| PA2/PA3/PA4 | output PP | **step X/Y/Z** (stepper ISR drives via GPIOA ODR RMW, mask 0x1C) | `FUN_0801350A` mask 0x001c; ISR `FUN_0801305C` ODR writes | high |
+| PA5/PA6/PA7 | output PP | **dir X/Y/Z** (stepper ISR ODR RMW, mask 0xE0; `$3` invert via XOR 0x200000AA) | `FUN_080133F0`/`FUN_080133A0`; ISR ODR writes | high |
+| **PA15** | output PP | **stepper/driver ENABLE** — driven at motion start `FUN_08012F68`: level = `$4` ("stepenable invert", flag bit 2). JTDI pin → needs SWJ release. Board routing open (superseded trace said "second Y"); firmware intent = enable | `FUN_08012F68` BSRR/BCR 0x8000; rodata name @0x080114E0 | high (fw intent) |
+| **PA0/PA1** | input (EXTI) | **MPG pendant quadrature** — PA1 = EXTI1 both edges IRQ7, handler `FUN_0800B91C` reads PA0+PA1 → state bytes 0x20000070/71 + signed counter 0x20000030 → consumed by `FUN_080121D6` as `$J=G91` jog delta | EXTI init + handler decode (Q23) | high |
 | PB1 | output PP | aux output candidate (buzzer/relay?) | `FUN_08015544` mask 0x0002 | low |
-| PB3 | input pull-up | aux input, edge-detect `FUN_0800D204` (door? unused?) | `FUN_0800D1D8` mask 0x0008 | low |
+| PB3 | input pull-up | **probe** (see §3; `$6` invert) — edge-detect `FUN_0800D204` | `FUN_0800D1D8` mask 0x0008 | high |
+| PB4/PB5 | input | **panel keys** (scanned in `FUN_080121D6`, masks 0x10/0x20) | @13546/13568 | med |
+| PC13/14/15 | input | **panel keys** (masks 0x2000/0x4000/0x8000) | @13475-13536 | med |
+| PA12 | input | **panel key** (mask 0x1000) | @13499/13557 | med |
 | PB6/7/8 | input pull-up ×3 | **limit X/Y/Z** — confirmed in §3 | `FUN_0800A934` mask 0x01C0 | high |
 | PB9 | output PP | aux output (2nd CS? power?) | `FUN_0801473C` mask 0x1200 | low |
 | PB10 | AF-PP 50 M | USART3 TX (panel/wireless header) | `FUN_0801852A` mask 0x400 | high |
@@ -47,7 +53,7 @@ pull-up (side-effect ODR=1), `0x28` = input pull-down (ODR=0).
 | Pin | Function | Evidence |
 |---|---|---|
 | **PB2** (LQFP48 pin 20) | **E-stop** | **Corrected 2026-12-07** — owner physically traced the E-stop opto output here; datasheet Table 2-8 (pin 20 = PB2); **bench-verified** (ES toggles on actuation). Plain GPIO (also BOOT1; irrelevant when BOOT0=0) — no JTAG release needed. *Original PB4 claim (binary `FUN_0800790E(GPIOB, 4)`) was wrong for this 48-pin board — PB4 = NJTRST (a JTAG pin), which read "held HIGH" and never responded.* |
-| **PB6/PB7/PB8** | **limit X/Y/Z** (pull-up inputs, invert `$5=1`) | `FUN_0800A96E` reads GPIOB IDR, XOR `0x1C0`, remaps via rodata table @0x0801AA0E = {0x40,0x80,0x100} ⇒ bit0/1/2 = PB6/PB7/PB8; hard-limit handler `FUN_0800A9B0`. **Bench-verified working 2026-12-07** (normal 0 → triggered 1, PSU on). |
+| **PB6/PB7/PB8** | **limit X/Y/Z** (pull-up inputs, invert `$5=1` — "lims pin invert") | `FUN_0800A96E` reads GPIOB IDR, XOR `0x1C0` when `$5` clear, remaps via rodata table @0x0801AA0E = {0x40,0x80,0x100} ⇒ bit0/1/2 = PB6/PB7/PB8. **Polled in the TIM4 tick** (`FUN_0800AFEA` @0x0800B2C8) → on trip: safety stop `FUN_0800C59E` + state latch 0x2000002A=1 (cleared by reset/`$X` via `FUN_080145EE`). `FUN_0800A9B0` (EXTI pending clear lines 6/7/8 + safety stop) is **vestigial — no callers, not a vector entry**; limits are NOT EXTI-driven (only EXTI1=MPG + EXTI2=e-stop are configured). **Bench-verified working 2026-12-07** (normal 0 → triggered 1, PSU on). |
 | **PB3** (LQFP48 pin 39) | **probe** input | **Corrected 2026-12-07** — owner physical trace + datasheet Table 2-8 (pin 39 = PB3) + **bench-verified** (PR toggles). *Original PC0 claim was a **phantom pin** on LQFP48 (Port C = PC13-15 only; PC0 exists on 64-pin variants) — it read floating.* **Note:** PB3's default function is JTDO (a JTAG pin) → reading it **requires the SWJ release** (SWJ_CFG=010 frees PA15/PB3/PB4). |
 
 Live notes: vendor status reports **never include `Pn:`** (fields MPos/FS/WCO/Ov only,

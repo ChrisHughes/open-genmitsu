@@ -61,11 +61,21 @@ Report fragments in the image (0x08011F70–0x08011FEC):
 - states: `Idle`, ` Hold:`, `Home`, `Alarm`, `Check`, `Door:`, `Sleep`
 - fields: `" |MPos:"`, `|WPos:`, `|Bf:`, `|FS:`, `|Pn:`, `|WCO:`, `|Ov:`
 
-So the wire format is upstream-shaped:
-`<state>|MPos:x,y,z|WPos:x,y,z|Bf:n|FS:f,s|Pn:mask|WCO:x,y,z|Ov:n` — the earlier
-`|MPo:…|A:` transcription was wrong (no `|A:` fragment exists; alarm is a *state*).
-Deltas vs upstream: `Hold:` carries a colon; `Home` state present (upstream has it too);
-`[MSG:` prefix string exists at 0x080116E0 (alarm/log messages).
+So the wire format is upstream-shaped — **code-derived (dirty-agent pass, report
+builder @~0x08011C8x):** `<` + state + `|WPos:` **or** `|MPos:` (3 floats — `$10`
+bit 0 selects; WPos = MPos − work-offset) + [`$10` bit 1: `|Bf:` rx,tx] + `|FS:`
+(3 values) + `|Pn:` (X/Y/Z/P letters — **only when limits/probe active**) +
+`|Ov:` (3 override bytes = state[8/9/10]) + [`|A:` + 'S' when the spindle/air
+alarm flags are set] + `|WCO:` + `>` terminator. The earlier
+`<state>|MPos:x,y,z|WPos:x,y,z|...` transcription (both position fields at once)
+was wrong — MPos/WPos are **exclusive** per `$10` bit 0. **`|A:` DOES exist**
+(@0x08011FF4; emitted with 'S' on the alarm flag) — the "no `|A:` fragment" claim
+was wrong; alarm is both a *state* and an `|A:` flag. States: `Idle`(0),
+`Alarm`(1), `Check`(2), `Home`(4), `Run`(8), ` Hold:`(0x10), `Jog`(0x20),
+`Door:`(0x40), `Sleep`(0x80) — bitmask state byte, cross-validated with the panel
+display in the TIM4 tick. Alarm-state trimming observed: `<Alarm|MPos:0.000,
+0.000,0.000|FS:0,0>` (no WPos/Pn). `[MSG:` prefix string exists at 0x080116E0;
+codes 0xB = "Restoring spindle...", 0xC = "Estop is activated!".
 
 ## 3b. Multi-UART HAL [VENDOR]
 
@@ -84,8 +94,16 @@ Deltas vs upstream: `Hold:` carries a colon; `Home` state present (upstream has 
 ## 4. Settings ($-commands)
 
 Full stock `$`/`$$` help present in strings (`settings.txt` evidence): `$0`–`$132` plus
-vendor additions. Known vendor-affecting values: `$10=3` (status report mask),
-`$11/$12/$13/$14` (junction deviation etc. stock), `$27=1` (limit enable state).
+vendor additions. **Live values (dirty-agent pass, flash mirror @0x1E037 + `08` §5):**
+**`$10=1`** (status report mask — the `settings.txt` capture's `$10=3` is a stale/
+different state; the live page and Dec-6 capture both say 1), `$11=0.010`/`$12=0.002`
+(junction deviation / arc tolerance), `$21=1`/`$22=1` (hard limits + home cycle),
+`$27=2.0` (homing pull-off — the old "`$27=1` limit enable" note conflated `$21`).
+Full byte→$ map + `$4/$5/$6` meanings (match grbl 1.1h natively — not renames): `08_STORAGE_SETTINGS.md` §2b.
+
+**`$10` bit meanings (from the report builder):** bit 0 = MPos-vs-WPos select
+(1 → `|MPos:`, 0 → `|WPos:`); bit 1 = `|Bf:` buffer block enable. Live `$10=1` →
+MPos reported, no Bf block.
 
 ## 5. Vendor serial traffic (offline controller) — jog injection found
 

@@ -39,6 +39,14 @@
 
 Both images set **VTOR = 0x08000000** — the app runs on the *bootloader's* vector table.
 
+> **CORRECTED 2026-12-07 (dirty-agent pass, Q8/Q9):** the claim above is wrong at
+> the app. The bootloader jump `FUN_080027DE` validates `(VT[0] & mask) ==
+> 0x20000000`, sets MSP, branches to VT[1] — **no VTOR write**. App `main`
+> (`FUN_0800BAE4`) **relocates VTOR to 0x08006800 (its own table) as its first
+> instruction** (`FUN_08006B76(0x08006800, 0)`); no IRQs are enabled before
+> `main` (both dummy handlers are `b .`). So the app genuinely runs on **its own**
+> vector table, and the rebuild's VTOR=0x08006800 approach matches stock.
+
 ## 4. Boot flow
 
 1. Reset → bootloader `FUN_08000254` (RCC/PLL init, flash latency, VTOR=0).
@@ -73,15 +81,16 @@ overwritten by updates (self-healing). No CRC/signature on the image. See `01_BO
 | Address | Name | Note |
 |---|---|---|
 | `0x40010800` | GPIOA | PA11 = air pump / (patched) reversing relay; PA11/PA12 = repurposed USB pins |
-| `0x40010C00` | GPIOB | step/dir/limit pins — map TBD (`04_PINOUT_GPIO_MAP.md`) |
-| `0x40011000` | GPIOC | map TBD |
+| `0x40010C00` | GPIOB | limits PB6/7/8 ($5 invert), probe PB3 ($6 invert), e-stop PB2 (EXTI2), panel PB4/5 — resolved (`04_PINOUT_GPIO_MAP.md`) |
+| `0x40011000` | GPIOC | panel keys PC13/14/15 (`FUN_080121D6` scan) |
 | `0x40013800` | USART1 | Grbl serial (CH340); driver `FUN_080124FA` |
 | `0x40004800` | USART3 | **second live UART** in app (init `FUN_0801852A`, GPIOB pins, NVIC IRQ 39) — panel/wireless transport candidate (Q3) |
 | `0x40004400` | USART2 | table entry only; **not initialized** in app |
-| `0x40000000` | TIM2 | **stepper pulse timer** (ISR IRQ28 `FUN_0801305C`; init `FUN_08013478` via `FUN_0801350A`) |
-| `0x40000400` | TIM3 | CCR2 @ `0x4000042C` written in init (spindle PWM candidate, Q9) |
-| `0x40000800` | TIM4 | 1 ms-class service tick (ISR IRQ30 `FUN_0800AFEA`) |
-| `0x40010400` | **[TBD]** | vendor pin-driver descriptor base (`FUN_08007050`/`FUN_0800711C`/`FUN_0800713E`); not a standard STM32F103 block — identify before rebuild |
+| `0x40000000` | TIM2 | **stepper pulse timer** (ISR IRQ28 `FUN_0801305C`; init `FUN_08013478` via `FUN_0801350A`). PSC=0 → 72 MHz tick; **ARR (0x2C) rewritten per move = period−1**, CNT cleared each tick; step PA2/3/4 + dir PA5/6/7 via GPIOA **ODR RMW** (`05`) |
+| `0x40000400` | TIM3 | **step pulse-width one-shot** (NOT spindle): CCR2 = `$0 × (clock/1e6)` = 720 ticks @10 µs (set in `FUN_08012F68`); ISR `FUN_08013314` clears step bits + disables TIM3 |
+| `0x40000800` | TIM4 | service tick (ISR IRQ30 `FUN_0800AFEA`) — **polls e-stop PB2 + limits** (latched safety stop), panel refresh |
+| `0x40010400` | EXTI (standard STM32F103) | **CORRECTED 2026-12-07:** IMR/EMR/RTSR/FTSR/IPR @0x00–0x10 — a standard block, not vendor. `FUN_08007050` = EXTI config writer, `FUN_0800711C` = pending test (mask param), `FUN_0800713E` = pending clear. Only 2 lines used: **EXTI1 = MPG PA1 (both edges, IRQ7, handler `FUN_0800B91C`)**, **EXTI2 = e-stop PB2 (handler `0x0800BA10`, level discarded — TIM4 tick is authoritative)**. `0x40010414` (written by the MPG handler) is **GD32-specific** (beyond the STM32 EXTI map — GD32 UM) |
+| `0x40012400` | ADC1 | boot/main-loop voltage sanity check (`FUN_08006E30`, range 600–1000 → "CHECK LIM!" path) |
 
 GPIO access helpers (decompiled, used throughout): `FUN_08007920` IDR read, `FUN_0800793A` ODR read,
 `FUN_08007942` BSRR set, `FUN_08007946` BCR clear, `FUN_0800794A` set-if/clear-if.
@@ -93,6 +102,12 @@ GPIO access helpers (decompiled, used throughout): `FUN_08007920` IDR read, `FUN
   reaches PA11 via the aux setter `FUN_080093CE`. On the stock board both are "laser/air assist".
   Prior patches v1/v2 repurposed PA11 as a motor reversing relay (M3=off, M4=on). The rebuild
   must make this wiring **configurable** (see `10_REBUILD_ARCHITECTURE.md`).
+  **EXACT MECHANISM (dirty-agent pass, Q15, `FUN_08012E96`):** mode==0 → duty 0; mode==0x10 (M4)
+  → PA11 **low**, then after the duty apply PA11 **high again** + `FUN_080093CE(0x40)`; other
+  modes (M3) → PA11 high immediately. **Net: every spindle-on (M3 AND M4) ends with PA11/air ON**
+  — M4 has no direction pin anywhere in stock (direction bits live only in the spindle state
+  machine @0x2000058C and gate a full-stop path, not a pin). The patched-v2 M3=off/M4=on is a
+  *modification*, not stock parity.
 - **No USB/serial flash trigger** in stock firmware; only SD-card update. Rebuild should add a
   `$B`-style jump-to-ROM-bootloader hook and/or keep the SD path (decision in `10`).
 - **Offline controller** is driven entirely by the mainboard firmware (menu system lives in the
