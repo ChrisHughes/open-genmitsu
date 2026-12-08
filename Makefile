@@ -37,15 +37,23 @@ SLOT_BYTES := 96256          # app slot 0x08006800..0x0801DFFF (spec 00 §3)
 
 # MCU-agnostic grbl core files that compile for ARM as-is (D-2: kept verbatim).
 # The port surface (main/serial/stepper/eeprom) is excluded — we replace it.
-# GRBL_CORE_GPIO below still need a cpu_map.h GPIO-compat layer (they do direct
-# AVR DDR/PORT/PIN manipulation); see docs/spike_grblhal_size.md + AGENTS.md.
+# GRBL_CORE_GPIO_COMPAT are the pure-GPIO files that compile via the
+# cpu_map_gd32.h compat layer (ledger A18). spindle_control is EXCLUDED — it is
+# replaced by a native GD32 driver (ledger A19: its VARIABLE_SPINDLE path drives
+# AVR timer registers that don't map to GD32 TIM1).
 GRBL_CORE_PORTABLE := gcode jog motion_control nuts_bolts planner print \
                       protocol report settings
-GRBL_CORE_GPIO := coolant_control limits probe spindle_control system
-GRBL_CORE_OBJS := $(addprefix build/size/,$(addsuffix .o,$(GRBL_CORE_PORTABLE)))
+GRBL_CORE_GPIO_COMPAT := coolant_control limits probe system
+GRBL_CORE_OBJS := $(addprefix build/size/,$(addsuffix .o,$(GRBL_CORE_PORTABLE) $(GRBL_CORE_GPIO_COMPAT)))
 
+# Board selection: the MCU port surface reads hal/board/<board>/board_config.h;
+# the build picks the board via -I (v1 = 3018_prover_v2). cpu_map_gd32.h is
+# force-included into every grbl TU so grbl's AVR cpu_map.h (hard-wired to
+# CPU_MAP_ATMEGA328P in the unmodifiable config.h) is suppressed (ledger A18).
+BOARD_DIR := hal/board/3018_prover_v2
 ARM_FLAGS := -mcpu=cortex-m3 -mthumb -Os -std=gnu11 \
-             -Ihal/gd32f103/avr_compat -Igrbl/grbl
+             -Ihal/gd32f103/avr_compat -Ihal/gd32f103 -I$(BOARD_DIR) -Igrbl/grbl \
+             -include cpu_map_gd32.h
 
 # Header dependencies so header-only changes trigger rebuilds. The elf rules
 # compile several sources in ONE gcc invocation, so -MMD .d generation would
@@ -71,10 +79,21 @@ build/test_gpio_pure: hal/gd32f103/gpio_gd32f103.c hal/gd32f103/gpio_gd32f103.h 
 	$(CC_HOST) -std=c11 -Wall -Wextra -Werror -O2 -g -Ihal/gd32f103 \
 	  -o $@ hal/gd32f103/gpio_gd32f103.c test/host/test_gpio_pure.c
 
-test: build/test_air_assist build/test_gpio_pure
+# cpu_map GPIO-compat pin-mapping logic (M2(a), ledger A18). Compiles the header
+# for the host (board_config + gd32f103 are pure-macro, register-free) and checks
+# the derived masks/bit positions against the resolved pin map.
+build/test_cpu_map: hal/gd32f103/cpu_map_gd32.h hal/gd32f103/gd32f103.h \
+                    hal/board/3018_prover_v2/board_config.h test/host/test_cpu_map.c
+	@mkdir -p build
+	$(CC_HOST) -std=c11 -Wall -Wextra -Werror -O2 -g \
+	  -Ihal/gd32f103 -Ihal/board/3018_prover_v2 \
+	  -o $@ test/host/test_cpu_map.c
+
+test: build/test_air_assist build/test_gpio_pure build/test_cpu_map
 	@echo "== running host unit tests =="
 	@./build/test_air_assist
 	@./build/test_gpio_pure
+	@./build/test_cpu_map
 
 # ---- ARM core size probe (compile-only; validates the lean budget) ----
 build/size/%.o: grbl/grbl/%.c $(GRBL_HDRS) $(HAL_HDRS)
@@ -82,10 +101,11 @@ build/size/%.o: grbl/grbl/%.c $(GRBL_HDRS) $(HAL_HDRS)
 	$(CC_ARM) $(ARM_FLAGS) -c $< -o $@
 
 size: $(GRBL_CORE_OBJS)
-	@echo "== grbl 1.1h portable core compiled for Cortex-M3 (-Os) =="
+	@echo "== grbl 1.1h core compiled for Cortex-M3 (-Os) =="
 	@$(SZ_ARM) $(GRBL_CORE_OBJS) | awk 'NR>1 && $$1~/^[0-9]+$$/{t+=$$1;d+=$$2;b+=$$3} END{print "  portable core text+data: " (t+d) " B  (+" b " B .bss RAM)"}'
-	@echo "  note: +5 GPIO files (coolant_control limits probe spindle_control system)"
-	@echo "        need the cpu_map.h GPIO-compat layer before they compile (ledger A18)."
+	@echo "  = 10 portable + 4 GPIO files via cpu_map_gd32.h compat (A18)."
+	@echo "  spindle_control REPLACED natively (A19); port surface (main/serial/"
+	@echo "  stepper/eeprom) replaced in M2(b/c)."
 	@echo "  app-slot budget: $(SLOT_BYTES) B  (core only; + port layer + features)"
 
 # ---- banner test firmware (minimal boot+UART; proves the SD flash chain) ----
