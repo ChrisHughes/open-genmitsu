@@ -135,6 +135,80 @@
 #define GPIOC_BOP            (*(volatile uint32_t *)(GPIOC_BASE + 0x10UL))
 #define GPIOC_BC             (*(volatile uint32_t *)(GPIOC_BASE + 0x14UL))
 
+/* ---- TIM2 / TIM3 (APB1 general-purpose timers) — M2(b) stepper ----
+   Vendor-decoded roles (spec 05, dirty-agent pass): TIM2 = STEP-RATE generator
+   (PSC=0 -> 72 MHz tick; ARR rewritten per move = period-1; its update IRQ fires
+   at the step rate and emits one step), TIM3 = STEP-PULSE-WIDTH one-shot (CCR2 =
+   $0 us x clock/1e6 = 720 ticks @ 10 us; clears the step bits + disables itself).
+   Register offsets + bit encodings from the ST CMSIS STM32F1xx header (public
+   chip doc); base addresses cross-checked vs the vendor addresses in spec 05
+   (TIM2 ARR 0x4000002C, TIM3 CCR2 0x40000438). APB1 = HCLK/2 = 36 MHz, but the
+   APB1 timer clock is x2 when the APB1 prescaler != 1 (RM0008 §7.2 / clock tree),
+   so TIM2/TIM3 tick at 72 MHz — matching the vendor PSC=0 design. GD32 is
+   register-compatible with STM32F103 here (ledger A10). ---- */
+#define TIM2_BASE             0x40000000UL
+#define TIM2_CR1              (*(volatile uint32_t *)(TIM2_BASE + 0x00UL))
+#define TIM2_CR2              (*(volatile uint32_t *)(TIM2_BASE + 0x04UL))
+#define TIM2_SMCR             (*(volatile uint32_t *)(TIM2_BASE + 0x08UL))
+#define TIM2_DIER             (*(volatile uint32_t *)(TIM2_BASE + 0x0CUL))
+#define TIM2_SR               (*(volatile uint32_t *)(TIM2_BASE + 0x10UL))
+#define TIM2_EGR              (*(volatile uint32_t *)(TIM2_BASE + 0x14UL))
+#define TIM2_CCMR1            (*(volatile uint32_t *)(TIM2_BASE + 0x18UL))
+#define TIM2_CCMR2            (*(volatile uint32_t *)(TIM2_BASE + 0x1CUL))
+#define TIM2_CCER             (*(volatile uint32_t *)(TIM2_BASE + 0x20UL))
+#define TIM2_CNT              (*(volatile uint32_t *)(TIM2_BASE + 0x24UL))
+#define TIM2_PSC              (*(volatile uint32_t *)(TIM2_BASE + 0x28UL))
+#define TIM2_ARR              (*(volatile uint32_t *)(TIM2_BASE + 0x2CUL))
+#define TIM2_RCR              (*(volatile uint32_t *)(TIM2_BASE + 0x30UL))
+#define TIM2_CCR1             (*(volatile uint32_t *)(TIM2_BASE + 0x34UL))
+#define TIM2_CCR2             (*(volatile uint32_t *)(TIM2_BASE + 0x38UL))
+#define TIM2_CCR3             (*(volatile uint32_t *)(TIM2_BASE + 0x3CUL))
+#define TIM2_CCR4             (*(volatile uint32_t *)(TIM2_BASE + 0x40UL))
+
+#define TIM3_BASE             0x40000400UL
+#define TIM3_CR1              (*(volatile uint32_t *)(TIM3_BASE + 0x00UL))
+#define TIM3_CR2              (*(volatile uint32_t *)(TIM3_BASE + 0x04UL))
+#define TIM3_SMCR             (*(volatile uint32_t *)(TIM3_BASE + 0x08UL))
+#define TIM3_DIER             (*(volatile uint32_t *)(TIM3_BASE + 0x0CUL))
+#define TIM3_SR               (*(volatile uint32_t *)(TIM3_BASE + 0x10UL))
+#define TIM3_EGR              (*(volatile uint32_t *)(TIM3_BASE + 0x14UL))
+#define TIM3_CCMR1            (*(volatile uint32_t *)(TIM3_BASE + 0x18UL))
+#define TIM3_CCMR2            (*(volatile uint32_t *)(TIM3_BASE + 0x1CUL))
+#define TIM3_CCER             (*(volatile uint32_t *)(TIM3_BASE + 0x20UL))
+#define TIM3_CNT              (*(volatile uint32_t *)(TIM3_BASE + 0x24UL))
+#define TIM3_PSC              (*(volatile uint32_t *)(TIM3_BASE + 0x28UL))
+#define TIM3_ARR              (*(volatile uint32_t *)(TIM3_BASE + 0x2CUL))
+#define TIM3_RCR              (*(volatile uint32_t *)(TIM3_BASE + 0x30UL))
+#define TIM3_CCR1             (*(volatile uint32_t *)(TIM3_BASE + 0x34UL))
+#define TIM3_CCR2             (*(volatile uint32_t *)(TIM3_BASE + 0x38UL))
+#define TIM3_CCR3             (*(volatile uint32_t *)(TIM3_BASE + 0x3CUL))
+#define TIM3_CCR4             (*(volatile uint32_t *)(TIM3_BASE + 0x40UL))
+
+/* Timer bit encodings (ST CMSIS STM32F1xx). CEN/UDIS/URS/OPM/ARPE = CR1;
+   UIE = DIER update-interrupt enable; UIF = SR update-interrupt flag;
+   UG/CCxG = EGR software event generation. */
+#define TIM_CR1_CEN           (1UL << 0)   /* counter enable                      */
+#define TIM_CR1_UDIS          (1UL << 1)   /* update disable (suppress update evt)*/
+#define TIM_CR1_URS           (1UL << 2)   /* only overflow sets UIF when UDIS=1  */
+#define TIM_CR1_OPM           (1UL << 3)   /* one-pulse mode (stop at update)     */
+#define TIM_CR1_ARPE          (1UL << 7)   /* auto-reload preload enable          */
+#define TIM_DIER_UIE          (1UL << 0)   /* update interrupt enable             */
+#define TIM_SR_UIF            (1UL << 0)   /* update interrupt flag               */
+#define TIM_EGR_UG            (1UL << 0)   /* update generation (software trigger)*/
+#define TIM_EGR_CC2G          (1UL << 2)   /* capture/compare 2 generation        */
+
+/* RCC APB1 peripheral clock enables for the stepper timers (+ TIM4, the vendor
+   tick / polled e-stop timer, for completeness). */
+#define RCC_APB1ENR_TIM2EN    (1UL << 0)
+#define RCC_APB1ENR_TIM3EN    (1UL << 1)
+#define RCC_APB1ENR_TIM4EN    (1UL << 2)
+
+/* NVIC IRQ numbers. External IRQ n lives at vector-table index 16+n; cross-checked
+   vs spec 05 (TIM2 = VT[44] -> IRQ 28, TIM3 = VT[45] -> IRQ 29). */
+#define TIM2_IRQn             28
+#define TIM3_IRQn             29
+#define TIM4_IRQn             30
+
 /* ---- USART1 (APB2) ---- */
 #define USART1_BASE          0x40013800UL
 #define USART1_SR            (*(volatile uint32_t *)(USART1_BASE + 0x00UL))
