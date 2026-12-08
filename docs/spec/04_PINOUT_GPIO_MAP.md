@@ -114,7 +114,7 @@ see the dir line flip.
 | Y dir | PA6 | **resolved** (owner trace) |
 | Z step | PA4 | **resolved** (owner trace; binary mask `0x001C` corroborates) |
 | Z dir | PA7 | **resolved** (owner trace) |
-| Spindle/laser PWM | PA8 (TIM1_CH1) | resolved (output verify pending M2 motion test) |
+| Spindle/laser PWM | PA8 (TIM1_CH1) | resolved — **owner-confirmed 2026-12-08: PA8 SHARED by spindle motor + laser** (board trace; matches dirty-agent Q14 — no second PWM pin) (output verify pending M2 motion test) |
 | Air assist / relay | PA11 | **resolved + bench-verified** (`air_assist` feature owns it; mode = board option) |
 | Limits X/Y/Z | PB6/PB7/PB8 | **resolved + bench-verified** (normal 0 → triggered 1) |
 | E-stop | PB2 (LQFP48 pin 20) | **resolved + bench-verified** (corrected from PB4 — see §3; PB4=NJTRST was the misread) |

@@ -68,7 +68,10 @@
    pending: PR should toggle on actuation. */
 #define BOARD_PROBE_PORT   'B'
 #define BOARD_PROBE_PIN    3
-/* Spindle / laser PWM — PA8 (TIM1_CH1). */
+/* Spindle / laser PWM — PA8 (TIM1_CH1). Owner-confirmed 2026-12-08 (board trace): PA8 is SHARED by the
+   spindle motor (via the XL1509 buck) and the laser; $32 laser mode changes duty
+   semantics, not routing (no second PWM pin exists — dirty-agent Q14). Laser 12 V
+   rail is shared with the air-assist pump. */
 #define BOARD_SPINDLE_PWM_PORT 'A'
 #define BOARD_SPINDLE_PWM_PIN  8
 /* Air-assist / direction-reverse relay — PA11. */
@@ -134,7 +137,8 @@
 /* ---- Stepper driver chain (owner hardware trace + public datasheets,
    2026-12-08): MCU step PA2/3/4 -> opto-isolator -> NE555 one-shot (one per
    axis, on this board) -> Toshiba TB6S109-class bipolar stepper driver
-   (owner-reported via Google; confirm the exact part from the chip marking)
+   (owner-confirmed 2026-12-08 from the manufacturer's product page; sits under
+   a heatsink - do NOT remove it to read the marking)
    -> NEMA 17 stepper (1.3 A). Per dirty-agent Q12 the 555 monostable reshapes
    the step pulse, so the MCU pulse mainly needs to reliably TRIGGER it; the
    firmware matches the stock $0-us pulse width (default 10 us - proven safe on
