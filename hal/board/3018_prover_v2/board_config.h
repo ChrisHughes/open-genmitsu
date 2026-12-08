@@ -75,6 +75,18 @@
 #define BOARD_AIR_ASSIST_PORT 'A'
 #define BOARD_AIR_ASSIST_PIN  11
 
+/* ---- MPG pendant — PA0/PA1 quadrature, interrupt-driven (dirty-agent Q23,
+   closes ledger A20's input side; owner photo: DB9 "MPG" connector, left edge).
+   Stock: EXTI1 on PA1 both-edges (IRQ7) -> FUN_0800B91C quadrature state machine
+   -> signed counter @0x20000030 -> consumed as a $J=G91 incremental jog delta
+   (FUN_080121D6). PA0 = channel A, PA1 = channel B (EXTI source). DB9 pinout +
+   pendant model pending (owner's pendant arrives ~2026-12-10). */
+#define BOARD_HAS_MPG 1
+#define BOARD_MPG_A_PORT 'A'
+#define BOARD_MPG_A_PIN  0
+#define BOARD_MPG_B_PORT 'A'
+#define BOARD_MPG_B_PIN  1
+
 /* ---- Communications ---- */
 /* USART1 (CH340 USB-serial, host) — PA9 TX / PA10 RX @ 115200. */
 #define BOARD_HOST_UART_PORT   'A'
@@ -118,6 +130,19 @@
 #define BOARD_Z_STEP_PIN  4
 #define BOARD_Z_DIR_PORT  'A'
 #define BOARD_Z_DIR_PIN   7
+
+/* ---- Stepper driver enable — PA15 (dirty-agent Q11, 2026-12-07) ----
+   Motion-start FUN_08012F68 drives PA15 (level = $4). PA15 = grbl's native
+   STEPPERS_DISABLE pin: grbl 1.1h $4 = "step-enable invert" (settings.c case 4
+   -> BITFLAG_INVERT_ST_ENABLE, consumed in st_wake_up()/stepper.c:227), so the
+   cpu_map layer just defines STEPPERS_DISABLE_* for PA15 — NO remap (the earlier
+   "vendor renamed $4" idea was a misread; $4/$5/$6 match grbl 1.1h natively).
+   PA15 = JTDI on LQFP48 -> requires the SWJ release (same as PB3/probe).
+   Hardware-only open: confirm the board actually wires PA15 -> driver enable
+   (firmware intent = enable; the superseded bench trace called PA15 "second Y"). */
+#define BOARD_HAS_STEP_ENABLE 1
+#define BOARD_STEP_ENABLE_PORT 'A'
+#define BOARD_STEP_ENABLE_PIN  15
 
 /* Polarity / swap knobs (spec 10 §4b): a wrong split = one-line flip. */
 #define BOARD_STEP_ACTIVE_HIGH 1
