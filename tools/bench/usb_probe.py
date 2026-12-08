@@ -6,6 +6,9 @@ Read-only by default. Modes:
   pins [seconds]   poll `?` and print the `Pn:` field so limit pins can be
                    identified by hand-toggling each switch while watching bits
   send LINE        send an arbitrary GRBL line (e.g. "$J=G91X5F600") and dump replies
+  mon [seconds] [CMD]  print timestamped RX lines; rides through a board power-cycle
+                   (reopens the port if the serial node disappears); optional
+                   one-shot CMD sent at start (e.g. `mon 30 j` = iotest SWJ sweep)
 
 Port auto-detected among /dev/cu.* USB-serial names; override with --port.
 """
@@ -84,11 +87,39 @@ def main():
         print(rd(fd, 2.0).decode(errors="replace"))
     elif args[0] == "mon":
         secs = float(args[1]) if len(args) > 1 else 20
+        if len(args) > 2:
+            # Optional one-shot command at start (e.g. `mon 30 j` for the iotest
+            # SWJ sweep — live output lets the operator hit each window).
+            os.write(fd, (args[2] + "\r").encode())
+            print("monitoring", secs, "s; sent", repr(args[2]), "at start", flush=True)
+        else:
+            print("monitoring", secs, "s (timestamped lines; rides through board power-cycles)", flush=True)
         end = time.time() + secs
         buf = ""
-        print("monitoring", secs, "s (timestamped lines)", flush=True)
         while time.time() < end:
-            chunk = rd(fd, 0.2).decode(errors="replace")
+            try:
+                chunk = rd(fd, 0.2).decode(errors="replace")
+            except OSError:
+                # The adapter/board went away (e.g. power-cycle for a boot
+                # capture): wait for the serial node to come back and continue.
+                print(time.strftime("%H:%M:%S"), "(link lost — waiting for board to return)", flush=True)
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+                fd = None
+                while time.time() < end and fd is None:
+                    try:
+                        fd = open_port(port)
+                    except OSError:
+                        time.sleep(0.5)
+                if fd is None:
+                    cands = sorted(glob.glob("/dev/cu.usbserial*"))
+                    print("port did not return; current candidates:", cands or "(none)", flush=True)
+                    break
+                print(time.strftime("%H:%M:%S"), "(link restored)", flush=True)
+                buf = ""
+                continue
             if not chunk:
                 continue
             buf += chunk
