@@ -84,8 +84,9 @@
      001 JTAG-DP+SW-DP enabled, without NJTRST: PB4 released (NJTRST tied to 1)
      010 JTAG-DP disabled, SW-DP enabled: PA15/PB3/PB4 released
      100 JTAG-DP+SW-DP disabled: all 5 released
-   This board needs PB4 (E-stop) + PA15 (Y-dir candidate) -> prefer 010, then
-   100, then 001 (PB4-only last resort). gpio_release_debug_pins() tries them
+   This board needs PA15 (stepper enable) + PB3 (probe) released (both are
+   JTAG pins at reset); E-stop is PB2 (a plain GPIO). -> prefer 010, then 100,
+   then 001. gpio_release_debug_pins() tries them
    in order with readback. */
 #define AFIO_BASE            0x40010000UL
 #define AFIO_PCF0            (*(volatile uint32_t *)(AFIO_BASE + 0x04UL))

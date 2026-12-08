@@ -7,8 +7,8 @@
   profile with zero feature edits.
 
   Pin assignments cite docs/spec/04_PINOUT_GPIO_MAP.md. The step/dir split is
-  PARTIALLY UNRESOLVED (ledger A2/A13; bench test T1 in spec 14 §4) — the
-  per-axis STEP_PIN/DIR_PIN + polarity + SWAP_STEP_DIR knobs make a wrong
+  RESOLVED (T1, owner 48-pin trace — see the Step/dir section below); the
+  per-axis STEP_PIN/DIR_PIN + polarity + SWAP_STEP_DIR knobs keep a wrong
   split a one-line config flip, never a wiring guess (spec 10 §4b safety net).
 
   Pure #defines (no register types) so this header compiles on the host for
