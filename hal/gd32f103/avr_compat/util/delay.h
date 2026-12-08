@@ -2,7 +2,17 @@
    hal layer; stubs for the size probe. Part of open-genmitsu. GPLv3. */
 #ifndef OPEN_GENMITSU_AVRCOMPAT_DELAY_H
 #define OPEN_GENMITSU_AVRCOMPAT_DELAY_H
-#define F_CPU 8000000UL
+/* F_CPU = the GD32 system clock. grbl's nuts_bolts.h derives
+   TICKS_PER_MICROSECOND = F_CPU/1e6, and stepper.c's AMASS levels use F_CPU, so
+   this MUST be the real CPU/timer clock for step timing to be correct. GD32F103
+   runs at 72 MHz (HSE 8 MHz x PLL9; system_gd32f103.c SystemInit) and the APB1
+   timer clock is x2 (APB1 prescaler != 1), so TIM2/TIM3 tick at 72 MHz too.
+   Was 8 MHz — a size-probe placeholder that would have made the M2(b) stepper
+   timing 9x off; fixed for M2(b). The _delay_* stubs below do not use F_CPU;
+   system_gd32f103.c computes baud/SysTick from SystemCoreClock, not F_CPU. */
+#ifndef F_CPU
+#define F_CPU 72000000UL
+#endif
 static inline void _delay_us(double us) { (void)us; }
 static inline void _delay_ms(double ms) { (void)ms; }
 #endif

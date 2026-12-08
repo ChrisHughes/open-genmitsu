@@ -136,9 +136,15 @@
 
 /* ---- Stepper driver chain (owner hardware trace + public datasheets,
    2026-12-08): MCU step PA2/3/4 -> opto-isolator -> NE555 one-shot (one per
-   axis, on this board) -> Toshiba TB6S109-class bipolar stepper driver
-   (owner-confirmed 2026-12-08 from the manufacturer's product page; sits under
-   a heatsink - do NOT remove it to read the marking)
+   axis, on this board) -> Toshiba TB67S109A bipolar stepper driver
+   (owner-confirmed 2026-12-08 from the manufacturer's product page + datasheet;
+   under a heatsink - do NOT remove to read the marking). The TB67S109A is a
+   CLOCK-in driver, not STEP/DIR: CLK rising-edge = one step, CW/CCW pin =
+   direction, DMODE0/1/2 = microstep resolution, ENABLE gates the output stage
+   (datasheet 6.1-6.3). So board step PA2/3/4 -> (opto+555) -> CLK and dir
+   PA5/6/7 -> CW/CCW; grbl's one-pulse-per-step-event maps 1:1 onto a CLK rising
+   edge. Its CLK-input min pulse is only ~300 ns, so the stock $0=10 us is far
+   above any floor (Q12 effectively closed; the 555 reshapes the pulse anyway).
    -> NEMA 17 stepper (1.3 A). Per dirty-agent Q12 the 555 monostable reshapes
    the step pulse, so the MCU pulse mainly needs to reliably TRIGGER it; the
    firmware matches the stock $0-us pulse width (default 10 us - proven safe on
