@@ -59,7 +59,14 @@ descriptor `{mask 0x01C0, w1 0x03, cfg 0x48}` → GPIOB pins 6/7/8 pull-up input
 independent of our decode; `output6.txt` confirms the PA11 setter cluster
 (FUN_080093b0/940a/9422 ±0x800 ops).
 
-## 4b. Board traces (user probe, 2025-12-06)
+## 4b. Board traces (user probe, 2025-12-06) — SUPERSEDED
+
+> **Superseded 2026-12-07** by the owner's 48-pin stepper-side trace → resolved map in §4c
+> + `board_config.h` (X=PA2/PA5, Y=PA3/PA6, Z=PA4/PA7 step/dir). The §4b readings PA3="NC",
+> PA6/PA7="HC245", PA15="second Y" were misreads (rows kept below as history). PA2/PA3/PA4
+> (the step pins) are independently corroborated by the binary's stepper init mask `0x001C`
+> (PA2+PA3+PA4 PP); the binary's other stepper mask bit PA15 (`0x8000`) is not a motion pin
+> on this board.
 
 | Pin | Trace | Interpretation |
 |---|---|---|
@@ -95,28 +102,31 @@ see the dir line flip.
 
 | Function | Pin(s) | Status |
 |---|---|---|
-| X step | PA2 | traced (6N137→X driver) |
-| X dir | **unresolved** (PB1/PB9/PA0/PA1 candidates) | T1 test |
-| Y step / Y dir | PA4 / PA15 (order unresolved) | T1 test (fine-pitch: no probing) |
-| Z step / Z dir | PA5 / **unresolved** | T1 test |
-| Spindle/laser PWM | PA8 (TIM1_CH1) | resolved |
-| Air assist | PA11 | resolved |
-| Limits X/Y/Z | PB6/PB7/PB8 | resolved |
-| E-stop | PB4 | resolved |
-| Probe | PC0 | resolved |
+| X step | PA2 | **resolved** (6N137→X driver; binary init mask `0x001C` corroborates) |
+| X dir | PA5 | **resolved** (owner 48-pin trace, 2026-12-07) |
+| Y step | PA3 | **resolved** (owner trace; binary mask `0x001C` = PA2+PA3+PA4 PP corroborates) |
+| Y dir | PA6 | **resolved** (owner trace) |
+| Z step | PA4 | **resolved** (owner trace; binary mask `0x001C` corroborates) |
+| Z dir | PA7 | **resolved** (owner trace) |
+| Spindle/laser PWM | PA8 (TIM1_CH1) | resolved (output verify pending M2 motion test) |
+| Air assist / relay | PA11 | **resolved + bench-verified** (`air_assist` feature owns it; mode = board option) |
+| Limits X/Y/Z | PB6/PB7/PB8 | **resolved + bench-verified** (normal 0 → triggered 1) |
+| E-stop | PB2 (LQFP48 pin 20) | **resolved + bench-verified** (corrected from PB4 — see §3; PB4=NJTRST was the misread) |
+| Probe | PB3 (LQFP48 pin 39) | **resolved + bench-verified** (corrected from PC0 — phantom pin on LQFP48; see §3) |
 | USB serial (CH340) | PA9/PA10 (USART1 115200) | resolved |
 | Wifi header / UART2 peer | PB10/PB11 (USART3 9600) | resolved |
 | SD (SPI2) | PB12–PB15 | resolved |
-| Offline panel bus | PA6 (HC245 OE), PA7 (A1) + unmapped HC245 lines | partial |
-| **MPG pendant** | **SUPPORTED by stock firmware — owner-verified 2026-12-07.** The earlier "none in firmware" claim (no MPG/pendant/encoder strings, no EXTI IRQs) was an **analysis error**: string/IRQ absence is weak negative evidence; the encoder is probably *polled* (candidate: TIM4 service tick / position-band logic, `05` §2). Pin map TBD | parity scope; pin map + mechanism = open input (ledger A20) |
-| PA3 | **eliminated** — software drives it (PP output in mask 0x1C) but board shows 100 % no-continuity ⇒ variant-shared fw artifact | closed |
+| Offline panel bus (HC245) | **re-identify in v2** — earlier "PA6/PA7 = HC245 OE/A1" was a misread (they are Y-dir/Z-dir) | open (v2 panel work) |
+| **MPG pendant** | **SUPPORTED by stock firmware — owner-verified 2026-12-07.** Mechanism probably *polled* (candidate: TIM4 tick / position-band logic, `05` §2). Pin map TBD | parity scope; open input (ledger A20) |
+| PA3 | **Y step** — the old "eliminated / board-NC" was a misread of the stepper-driver opto AND-gate logic; owner re-read from the correct resistor (2026-12-07) | resolved |
 
-All configured outputs accounted for ⇒ no function remains for PA3 on this board.
-
-Remaining: the TIM2 ISR walks a runtime-built pin table (`DAT_08013384/88` RAM
-pointers) to drive step/dir; the *contents* are written by an init path not yet fully
-traced (candidates above). Limits/E-stop/probe are closed; step/dir axis order is the
-open half of Q2 (jog-per-axis observation closes it).
+**Step/dir map (owner 48-pin stepper-side trace, 2026-12-07 — authoritative; `board_config.h`
+mirrors it):** X = PA2 step / PA5 dir · Y = PA3 step / PA6 dir · Z = PA4 step / PA7 dir —
+a clean pattern (steps PA2/3/4, dirs PA5/6/7) that avoids all JTAG pins. The step pins
+PA2/PA3/PA4 align with the binary's stepper GPIO init mask `0x001C` (PA2+PA3+PA4 PP) —
+independent corroboration. Polarity/swap knobs + Z-dir inversion (A14) remain pending
+motion-verify (T2). The TIM2 ISR pin-table (`DAT_08013384/88`) contents stay a binary-side
+open item; the physical map above is what the rebuild uses.
 
 ## 4. Confirmed by decompilation (2025-12-05)
 

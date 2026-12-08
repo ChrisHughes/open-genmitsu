@@ -135,6 +135,10 @@ documentation, not something to open from here.
   the project-local `toolchain/`.
 - Build progress: resume from `docs/IMPLEMENTATION_PLAN.md` (uncommitted working doc) —
   check the session log, pick the next unchecked item, record what you did there.
+- **Bench debugging + GD32 hardware findings: `docs/BENCH_DEBUGGING.md`** — the iotest
+  command suite (pull test, SWJ sweep, readback forensics, software reset), the
+  GD32≠STM32 register gotchas (BOP/BC, SWJ_CFG), LQFP48 pin facts + the pin-number
+  trap, and the resolved pin map. Read before touching pins/registers/bench.
 
 ## Hard rules
 
