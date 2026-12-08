@@ -252,6 +252,41 @@ static void pin_hunt(void)
   uart1_send_string("[hunt] done; board_init config restored\r\n");
 }
 
+/* 'e' — E-stop pin test. Owner traced the E-stop opto to PB1 (2026-12-07), but
+   spec 04 §3 says PB4 (binary + live-observed stock-fw spam). Reads BOTH (plus
+   PB3/PB9, adjacent JTAG/aux candidates) as pull-up inputs and samples every
+   500 ms for ~6 s — ACTUATE the E-stop during the window; whichever pin's bit
+   flips is the real E-stop on this board. Note: PB1 is driven as an OUTPUT by
+   board_init (X-dir candidate); this test reconfigures it as an INPUT for the
+   measurement (no contention with the opto), then board_init_io() restores it.
+   Inputs only — safe. */
+static void estop_test(void)
+{
+  static const struct { char port; uint32_t pin; const char *name; } cands[] = {
+    { 'B', 4, "PB4" },   /* spec 04 §3: E-stop (binary + live-observed)   */
+    { 'B', 1, "PB1" },   /* owner trace 2026-12-07: E-stop opto           */
+    { 'B', 3, "PB3" },   /* JTDO / aux (spec 04, low confidence)          */
+    { 'B', 9, "PB9" },   /* aux output candidate (spec 04, low confidence)*/
+  };
+  uart1_send_string("[estop] PB4(spec)/PB1(owner)/PB3/PB9 as inputs — ACTUATE E-STOP now (6 s window)\r\n");
+  for (unsigned i = 0; i < sizeof(cands) / sizeof(cands[0]); i++) {
+    gpio_configure((gpio_port_t)cands[i].port, cands[i].pin, GPIO_MODE_INPUT_PU);
+  }
+  for (int t = 0; t < 12; t++) {           /* 12 × 500 ms = 6 s window */
+    uart1_send_string("[estop] ");
+    for (unsigned i = 0; i < sizeof(cands) / sizeof(cands[0]); i++) {
+      uart1_send_string(cands[i].name);
+      uart1_send_string("=");
+      send_bool(gpio_read((gpio_port_t)cands[i].port, cands[i].pin));
+      uart1_send_string(" ");
+    }
+    uart1_send_string("\r\n");
+    delay_ms(500);
+  }
+  board_init_io();   /* restore profile config (PB1 -> X-dir output, etc.) */
+  uart1_send_string("[estop] done; board_init config restored\r\n");
+}
+
 static void poll_rx(void)
 {
   while (uart1_available()) {
@@ -266,6 +301,8 @@ static void poll_rx(void)
       sweep_swj();
     } else if (c == 'p') {
       pin_hunt();
+    } else if (c == 'e') {
+      estop_test();
     } else if (c == 'u') {
       pull_test();
     } else if (c == 'x') {
@@ -281,7 +318,7 @@ static void poll_rx(void)
       AIRCR = AIRCR_VECTKEY | AIRCR_SYSRESETREQ;
       for (;;) { /* not reached — the reset takes effect within cycles */ }
     } else if (c == 'h') {
-      uart1_send_string("[help] 'a' air | 's' self-test | 'j' SWJ | 'u' pull | 'x' enable | 'p' pin hunt | 'r' reset | 500 ms pin report\r\n");
+      uart1_send_string("[help] 'a' air | 's' self-test | 'j' SWJ | 'e' estop-pin | 'u' pull | 'x' enable | 'p' hunt | 'r' reset | 500 ms pin report\r\n");
     }
   }
 }
@@ -292,7 +329,7 @@ int main(void)
   board_init_io();
 
   uart1_send_string("\r\n=== open-genmitsu IO test (M1) ===\r\n");
-  uart1_send_string("GD32F103 @ 72 MHz | raw pin levels | 'h'=help 'a'=air 's'=selftest 'j'=swj 'u'=pull 'x'=enable 'p'=hunt 'r'=reset\r\n");
+  uart1_send_string("GD32F103 @ 72 MHz | raw pin levels | 'h'=help 'a'=air 's'=selftest 'j'=swj 'e'=estop 'u'=pull 'x'=enable 'p'=hunt 'r'=reset\r\n");
   report_boot_diagnostics();
   selftest_bop_bc();
 

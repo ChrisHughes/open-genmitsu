@@ -3,6 +3,31 @@
 Measurements backing spec/AGENTS claims (hard rule #1: evidence or it didn't happen).
 Newest first. Each entry: date, method, raw capture, what it proves.
 
+## 2026-12-07 — Owner traces E-stop opto to PB1 (conflicts with spec's PB4); `e` test queued
+
+**Owner physical finding (2026-12-07):** the E-stop is an opto-isolator whose
+output connects **directly to PB1** — a 2-pin latching switch (reset mechanism)
+on a board header, connected to the real CNC machine. This **contradicts spec
+`04` §3**, which assigns the E-stop to **PB4** (binary evidence: both stock-fw
+E-stop checks read `FUN_0800790E(GPIOB, 4)`; live-observed spam).
+
+**Conflict + hazard:** PB1 is *also* the provisional **X-dir candidate** in
+`board_config.h` (spec `04` §4c listed PB1/PB9/PA0/PA1 as unresolved X-dir
+candidates), and `board_init` currently **drives PB1 as a push-pull output** —
+which would fight/mask an opto input. Physical trace usually beats binary
+inference, but the spec has live-observed counter-evidence, so this is resolved
+by measurement, not assumption.
+
+**Resolution test (new `e` command):** reads PB4 (spec) + PB1 (owner) + PB3/PB9
+(adjacent candidates) as pull-up inputs, sampling every 500 ms for ~6 s; the
+operator actuates the E-stop during the window and whichever pin's bit flips is
+the real E-stop on this board. `e` reconfigures PB1 as an input for the
+measurement (no contention), then restores. **Pending owner bench run.**
+
+**If PB1 confirmed:** correct spec `04` §3 + ledger, move `BOARD_ESTOP` to PB1,
+remove PB1 from the X-dir candidates (T1 reshuffle: X-dir → PB9/PA0/PA1 or other),
+and stop `board_init` driving PB1 as an output.
+
 ## 2026-12-07 — E-stop hold + pull tests post-fix: PB4 held HIGH, operator's switch not affecting it (15:58)
 
 **Capture (owner-run, post-fix image md5 4dda2e04…, PSU on):**
