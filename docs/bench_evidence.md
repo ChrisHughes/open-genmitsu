@@ -3,6 +3,23 @@
 Measurements backing spec/AGENTS claims (hard rule #1: evidence or it didn't happen).
 Newest first. Each entry: date, method, raw capture, what it proves.
 
+## 2026-12-07 — E-stop (PB2) + probe (PB3) BENCH-VERIFIED working
+
+**Owner confirmation (2026-12-07, corrected image md5 8bd41981…):** with
+board_config corrected (E-stop→PB2, probe→PB3), the owner actuated both on the
+bench and **ES and PR both responded** (toggle on actuation). The corrected pins
+are confirmed working.
+
+**Pins:** E-stop = PB2 (LQFP48 pin 20), probe = PB3 (LQFP48 pin 39) — owner
+physical trace of the opto-isolator outputs + GD32F103xx datasheet Table 2-8 +
+bench verification. Supersedes spec 04 §3's PB4 (E-stop) / PC0 (probe), wrong for
+this 48-pin board (PB4 = NJTRST, a JTAG pin; PC0 = a phantom pin — Port C is
+PC13-15 only on LQFP48).
+
+**M1 input side complete:** limits (PB6/7/8) ✓, air-assist (PA11) ✓, E-stop (PB2)
+✓, probe (PB3) ✓ — all bench-verified. Remaining unverified before M2: step/dir
+(T1) + spindle PWM (PA8).
+
 ## 2026-12-07 — Datasheet settles the package: LQFP48 Port C = PC13/14/15 ONLY; spec's "probe=PC0" is a phantom pin
 
 **Source:** GD32F103xx_Datasheet_Rev2.12.pdf (owner-provided; local-only via

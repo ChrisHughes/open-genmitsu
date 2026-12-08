@@ -42,17 +42,17 @@ pull-up (side-effect ODR=1), `0x28` = input pull-down (ODR=0).
 | PB15 | AF-PP | **SPI2 MOSI** | @15708 mask 0xA000 | high |
 | PB0 | input (no pull) | unknown (near SPI init `FUN_0800AD48`) | @8531 mask 0x0001 | low |
 
-## 3. Safety inputs — **resolved 2025-12-06 (binary + live)**
+## 3. Safety inputs — **corrected 2026-12-07** (owner LQFP48 physical trace + GD32F103xx datasheet Table 2-8 + bench verification; the original 2025-12-06 binary analysis was written against a 64-pin variant)
 
 | Pin | Function | Evidence |
 |---|---|---|
-| **PB4** | **E-stop**, NC active-low | both E-stop checks call `FUN_0800790E(GPIOB, 4)` → 0 ⇒ `[MSG:Estop is activated!]` spam + alarm (live-observed); slots 0x0800B55C/0x0800FF30 = 0x40010C00 |
-| **PB6/PB7/PB8** | **limit X/Y/Z** (pull-up inputs, invert `$5=1`) | `FUN_0800A96E` reads GPIOB IDR, XOR `0x1C0`, remaps via rodata table @0x0801AA0E = {0x40,0x80,0x100} ⇒ bit0/1/2 = PB6/PB7/PB8; hard-limit handler `FUN_0800A9B0` |
-| **PC0** | **probe** input | `FUN_08014142` reads GPIOC (0x40011000) IDR bit 0 |
+| **PB2** (LQFP48 pin 20) | **E-stop** | **Corrected 2026-12-07** — owner physically traced the E-stop opto output here; datasheet Table 2-8 (pin 20 = PB2); **bench-verified** (ES toggles on actuation). Plain GPIO (also BOOT1; irrelevant when BOOT0=0) — no JTAG release needed. *Original PB4 claim (binary `FUN_0800790E(GPIOB, 4)`) was wrong for this 48-pin board — PB4 = NJTRST (a JTAG pin), which read "held HIGH" and never responded.* |
+| **PB6/PB7/PB8** | **limit X/Y/Z** (pull-up inputs, invert `$5=1`) | `FUN_0800A96E` reads GPIOB IDR, XOR `0x1C0`, remaps via rodata table @0x0801AA0E = {0x40,0x80,0x100} ⇒ bit0/1/2 = PB6/PB7/PB8; hard-limit handler `FUN_0800A9B0`. **Bench-verified working 2026-12-07** (normal 0 → triggered 1, PSU on). |
+| **PB3** (LQFP48 pin 39) | **probe** input | **Corrected 2026-12-07** — owner physical trace + datasheet Table 2-8 (pin 39 = PB3) + **bench-verified** (PR toggles). *Original PC0 claim was a **phantom pin** on LQFP48 (Port C = PC13-15 only; PC0 exists on 64-pin variants) — it read floating.* **Note:** PB3's default function is JTDO (a JTAG pin) → reading it **requires the SWJ release** (SWJ_CFG=010 frees PA15/PB3/PB4). |
 
 Live notes: vendor status reports **never include `Pn:`** (fields MPos/FS/WCO/Ov only,
 chunked over serial) — limits cannot be observed over USB; E-stop loop open ⇒ constant
-`[MSG:Estop is activated!]` spam until PB4 is satisfied; `$X` clears once satisfied.
+`[MSG:Estop is activated!]` spam until the E-stop input (PB2) is satisfied; `$X` clears once satisfied.
 
 Corroboration (Ubuntu-era disasm, `ghidra_analysis_output11.txt` @0x0800a94a): raw
 descriptor `{mask 0x01C0, w1 0x03, cfg 0x48}` → GPIOB pins 6/7/8 pull-up inputs,

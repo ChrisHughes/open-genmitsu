@@ -41,7 +41,10 @@
 #define BOARD_HAS_HOSTLINK     0   /* v2 */
 #define BOARD_HAS_ATC          0   /* M6/T-codes deferred to post-parity (owner 2026-12-07); rich ATC = v3 */
 
-/* ---- Confirmed safety / IO pins (docs/spec/04 §3, §4c) ---- */
+/* ---- Safety / IO pins ----
+   Limits per spec 04 §3 (PB6/7/8 — verified working on the bench).
+   E-stop + probe CORRECTED per owner's LQFP48 physical trace + datasheet
+   Table 2-8 (2026-12-07): spec 04 §3 had them wrong for this 48-pin board. */
 /* Limit switches X/Y/Z — pull-up inputs, inverted ($5=1, NC switches). */
 #define BOARD_LIMIT_X_PORT 'B'
 #define BOARD_LIMIT_X_PIN  6
@@ -49,12 +52,22 @@
 #define BOARD_LIMIT_Y_PIN  7
 #define BOARD_LIMIT_Z_PORT 'B'
 #define BOARD_LIMIT_Z_PIN  8
-/* E-stop — PB4, normally-closed, active-low. */
+/* E-stop — PB2 (LQFP48 pin 20). Owner physically traced the E-stop opto here
+   and confirmed against the GD32F103xx datasheet Table 2-8 (2026-12-07).
+   Spec 04 §3 had PB4 — wrong for this board (PB4 = NJTRST, a JTAG pin, which
+   is why it read "held HIGH" and never responded). PB2 is a plain GPIO (it also
+   serves as BOOT1, irrelevant when BOOT0=0), so NO JTAG release is needed.
+   Bench-verify pending: ES should toggle in the pin report on actuation. */
 #define BOARD_ESTOP_PORT   'B'
-#define BOARD_ESTOP_PIN    4
-/* Probe — PC0. */
-#define BOARD_PROBE_PORT   'C'
-#define BOARD_PROBE_PIN    0
+#define BOARD_ESTOP_PIN    2
+/* Probe — PB3 (LQFP48 pin 39). Owner-traced + datasheet-confirmed (2026-12-07).
+   Spec 04 §3 had PC0 — a PHANTOM pin on LQFP48 (Port C = PC13-15 only), which
+   is why it read floating. CRITICAL: PB3's default function is JTDO — a JTAG
+   pin — so reading it REQUIRES the SWJ release (gpio_release_debug_pins,
+   SWJ_CFG=010 frees PA15/PB3/PB4; [diag] confirms 010 took). Bench-verify
+   pending: PR should toggle on actuation. */
+#define BOARD_PROBE_PORT   'B'
+#define BOARD_PROBE_PIN    3
 /* Spindle / laser PWM — PA8 (TIM1_CH1). */
 #define BOARD_SPINDLE_PWM_PORT 'A'
 #define BOARD_SPINDLE_PWM_PIN  8
