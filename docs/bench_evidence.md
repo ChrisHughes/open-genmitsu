@@ -3,6 +3,37 @@
 Measurements backing spec/AGENTS claims (hard rule #1: evidence or it didn't happen).
 Newest first. Each entry: date, method, raw capture, what it proves.
 
+## 2026-12-07 — Datasheet settles the package: LQFP48 Port C = PC13/14/15 ONLY; spec's "probe=PC0" is a phantom pin
+
+**Source:** GD32F103xx_Datasheet_Rev2.12.pdf (owner-provided; local-only via
+`.gitignore *.pdf`). Ordering info: `GD32F103CBT6 = 128 KB, LQFP48`. Table 2-8
+(GD32F103Cx LQFP48 pin definitions) is authoritative for this board.
+
+**Finding:** on LQFP48, **Port C bonds out only PC13 (pin 2), PC14 (pin 3),
+PC15 (pin 4)** — PC0–PC12 are NOT bonded (they exist only on the LQFP64/100
+packages). Therefore:
+- **Spec `04` §3 "probe = PC0" is impossible on this board** — PC0 is a phantom
+  pin here, which is exactly why the pull test read it floating (`PU=1 PD=0`).
+  We were reading a pin that does not physically exist. **The spec pin map was
+  written against a 64-pin variant** — a real spec bug to correct.
+- "PC10" (owner's first probe guess) likewise does not exist on LQFP48.
+- The probe must be on a real pin: PA0–PA15, PB0–PB15, or PC13–15. Owner is
+  re-checking the trace against the LQFP48 table.
+
+**Confirmations for the E-stop thread:** PB4 (pin 40) exists and its datasheet
+default function is **NJTRST** — corroborating the JTAG/release analysis. The
+spec's limit pins PB6/PB7/PB8 (pins 42/43/45) all exist on LQFP48 (and the
+limits work, confirming them). All of PA0–15 and PB0–15 are bonded on LQFP48.
+
+**LQFP48 GPIO map (Table 2-8):** PA0-15 = pins 10-17,29-34,37-38; PB0-15 =
+pins 18-22,25-28,39-43,45-46; PC13/14/15 = pins 2/3/4; JTAG five = PA13(34)
+JTMS/SWDIO, PA14(37) JTCK/SWCLK, PA15(38) JTDI, PB3(39) JTDO, PB4(40) NJTRST;
+NRST(7), BOOT0(44), OSCIN/OUT(5/6), VBAT(1).
+
+**Pending:** owner's re-confirmed probe pin (on LQFP48) → test it like `e`;
+then correct spec `04` §3 (probe pin) + ledger. E-stop PB4-vs-PB1 still awaits
+the `e` test.
+
 ## 2026-12-07 — Owner traces E-stop opto to PB1 (conflicts with spec's PB4); `e` test queued
 
 **Owner physical finding (2026-12-07):** the E-stop is an opto-isolator whose
