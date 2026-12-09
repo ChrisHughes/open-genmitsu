@@ -247,12 +247,14 @@
 #define TIM2_IRQn             28
 #define TIM3_IRQn             29
 #define TIM4_IRQn             30
-/* USART1 host UART. GD32F10x UM Table 6-2 (Interrupt vector table): "USART0
-   global interrupt" = IRQ 38 (vector 54); on GD32F10x the APB2 host USART is
-   named USART0 @ 0x40013800 (STM32F103 "USART1") — the banner-proven UART on
-   PA9/PA10. IRQ 38 >= 32 -> its enable/pending live in NVIC BANK 1 (ISER1/
-   ICER1/ISPR1/ICPR1 below), NOT the bank-0 ISER0 the stepper (IRQ28/29) uses. */
-#define USART1_IRQn           38
+/* USART1 host UART. GD32F10x UM Table 6-2 (Interrupt vector table): the host
+   UART is GD32's "USART0" @ 0x40013800 (= STM32F103 "USART1", the banner-proven
+   PA9/PA10 link) and its global interrupt = IRQ 37 (vector index 53, offset
+   0xD4) — identical to STM32F103 USART1_IRQn. NOTE: GD32 names its APB2 USART
+   "USART0" (not "USART1"); GD32 "USART1"@0x40004400 is STM32 "USART2". IRQ 37
+   >= 32 -> its enable/pending live in NVIC BANK 1 (ISER1/ICER1/ISPR1/ICPR1
+   below), NOT the bank-0 ISER0 the stepper (IRQ28/29) uses. */
+#define USART1_IRQn           37
 
 /* NVIC (Cortex-M3 system-control space) — interrupt enable / pending / priority.
    ISER/ICER/ISPR/ICPR are 32-bit banks; IRQ n (< 32) lives in bank 0. IPR is
