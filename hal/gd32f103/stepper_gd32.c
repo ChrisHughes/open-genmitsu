@@ -519,11 +519,19 @@ void TIM3_IRQHandler(void)
 void st_generate_step_dir_invert_masks()
 {
   uint8_t idx;
+  // Board-wiring invert baseline (board_config.h, ledger A14) OR'd into grbl's
+  // $2/$3 runtime masks: an always-on hardware compensation, so a physically
+  // inverted axis is correct out of the box and $2/$3 stay free for runtime
+  // tweaks. Axis-indexed (bit 0/1/2 = X/Y/Z = X_AXIS/Y_AXIS/Z_AXIS).
+  _Static_assert((X_AXIS == 0) && (Y_AXIS == 1) && (Z_AXIS == 2),
+                 "board invert masks assume X/Y/Z_AXIS = 0/1/2 (nuts_bolts.h)");
+  uint8_t step_invert = settings.step_invert_mask | BOARD_STEP_INVERT_AXIS_MASK;
+  uint8_t dir_invert  = settings.dir_invert_mask  | BOARD_DIR_INVERT_AXIS_MASK;
   step_port_invert_mask = 0;
   dir_port_invert_mask = 0;
   for (idx=0; idx<N_AXIS; idx++) {
-    if (bit_istrue(settings.step_invert_mask,bit(idx))) { step_port_invert_mask |= get_step_pin_mask(idx); }
-    if (bit_istrue(settings.dir_invert_mask,bit(idx))) { dir_port_invert_mask |= get_direction_pin_mask(idx); }
+    if (bit_istrue(step_invert,bit(idx))) { step_port_invert_mask |= get_step_pin_mask(idx); }
+    if (bit_istrue(dir_invert,bit(idx))) { dir_port_invert_mask |= get_direction_pin_mask(idx); }
   }
   #ifdef ENABLE_DUAL_AXIS
     step_port_invert_mask_dual = 0;

@@ -187,8 +187,29 @@
 #define BOARD_X_SWAP_STEP_DIR  0
 #define BOARD_Y_SWAP_STEP_DIR  0
 #define BOARD_Z_SWAP_STEP_DIR  0
-/* Ledger A14: Z direction inverted on this machine (operator inverts Z in Candle). */
-#define BOARD_Z_DIR_INVERTED   1
+/* Per-axis step/dir inversion (ledger A14 + spec 10 §4b "config, not guesses").
+   Board-wiring compensation applied by the stepper engine as an ALWAYS-ON
+   baseline: st_generate_step_dir_invert_masks() ORs these masks into grbl's
+   $2/$3 runtime invert masks, so a physically inverted axis is correct out of
+   the box and $2/$3 stay free for runtime tweaks (they combine on top). Bit
+   position = grbl axis index (X_AXIS=0, Y_AXIS=1, Z_AXIS=2; asserted in
+   stepper_gd32.c). A14 (owner machine): Z direction is physically inverted
+   (TB67S109A CW/CCW wiring) -> Z dir inverted in firmware. NOTE: with this
+   knob set, do NOT also invert Z in the sender (Candle) — that double-inverts.
+   Bench-verify Z direction on the first motion test (motion-safety rule). */
+#define BOARD_X_STEP_INVERTED  0
+#define BOARD_Y_STEP_INVERTED  0
+#define BOARD_Z_STEP_INVERTED  0
+#define BOARD_X_DIR_INVERTED   0
+#define BOARD_Y_DIR_INVERTED   0
+#define BOARD_Z_DIR_INVERTED   1   /* A14: Z dir physically inverted */
+
+/* Axis-indexed invert masks (bit 0/1/2 = X/Y/Z), OR'd into settings $2/$3 by
+   the stepper engine. Pure #defines -> host-testable (test_cpu_map). */
+#define BOARD_STEP_INVERT_AXIS_MASK \
+  ((BOARD_X_STEP_INVERTED << 0) | (BOARD_Y_STEP_INVERTED << 1) | (BOARD_Z_STEP_INVERTED << 2))
+#define BOARD_DIR_INVERT_AXIS_MASK \
+  ((BOARD_X_DIR_INVERTED << 0) | (BOARD_Y_DIR_INVERTED << 1) | (BOARD_Z_DIR_INVERTED << 2))
 
 /* ---- Air-assist default mode for this board ----
    Id maps to air_assist_mode_t; kept as a plain int so hal/board/ does not

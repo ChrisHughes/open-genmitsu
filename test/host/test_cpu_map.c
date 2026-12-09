@@ -112,6 +112,43 @@ static void test_zlimit_shift_compat(void)
   CHECK(sim_limits_get_state(0) == 0, "all-idle -> no limit triggered");
 }
 
+/* Per-axis invert baseline (board_config.h, ledger A14). The board wiring
+   inversion masks are OR'd into grbl's $2/$3 by st_generate_step_dir_invert_masks()
+   (stepper_gd32.c) as an always-on hardware compensation. Validate the mask math
+   + the composition onto the dir/step pin masks (replicating the engine loop, as
+   with sim_limits_get_state above — the engine itself is ARM-only). */
+static uint8_t sim_port_invert_mask(uint8_t axis_mask,
+                                    uint8_t x_pin, uint8_t y_pin, uint8_t z_pin)
+{
+  uint8_t mask = 0;
+  if ((axis_mask >> 0) & 1) { mask |= (uint8_t)(1u << x_pin); }
+  if ((axis_mask >> 1) & 1) { mask |= (uint8_t)(1u << y_pin); }
+  if ((axis_mask >> 2) & 1) { mask |= (uint8_t)(1u << z_pin); }
+  return mask;
+}
+
+static void test_axis_inversion(void)
+{
+  printf("test_axis_inversion\n");
+  /* Current board knobs: only Z dir inverted (A14); no step inversion. */
+  CHECK(BOARD_STEP_INVERT_AXIS_MASK == 0x00, "board step invert baseline = none");
+  CHECK(BOARD_DIR_INVERT_AXIS_MASK == 0x04, "board dir invert baseline = Z only (A14)");
+  /* Engine composition: board baseline alone inverts the Z dir pin (PA7). */
+  CHECK(sim_port_invert_mask((uint8_t)(0u | BOARD_DIR_INVERT_AXIS_MASK),
+                             X_DIRECTION_BIT, Y_DIRECTION_BIT, Z_DIRECTION_BIT)
+        == (uint8_t)(1u << Z_DIRECTION_BIT),
+        "board Z-dir baseline -> Z dir pin (PA7) inverted");
+  /* $2/$3 still compose on top: $3 bit0 (X) + board Z -> X+Z dir pins. */
+  CHECK(sim_port_invert_mask((uint8_t)((1u << 0) | BOARD_DIR_INVERT_AXIS_MASK),
+                             X_DIRECTION_BIT, Y_DIRECTION_BIT, Z_DIRECTION_BIT)
+        == (uint8_t)((1u << X_DIRECTION_BIT) | (1u << Z_DIRECTION_BIT)),
+        "$3 X + board Z compose (X+Z dir pins inverted)");
+  /* Step baseline is independent + currently none. */
+  CHECK(sim_port_invert_mask((uint8_t)(0u | BOARD_STEP_INVERT_AXIS_MASK),
+                             X_STEP_BIT, Y_STEP_BIT, Z_STEP_BIT) == 0,
+        "no board step inversion -> no step pins inverted");
+}
+
 int main(void)
 {
   printf("== cpu_map GPIO-compat unit tests (host) ==\n");
@@ -120,6 +157,7 @@ int main(void)
   test_coolant_air();
   test_control_disabled();
   test_zlimit_shift_compat();
+  test_axis_inversion();
   printf("-- %d/%d checks passed --\n", g_checks - g_failed, g_checks);
   return g_failed ? 1 : 0;
 }
