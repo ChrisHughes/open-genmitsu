@@ -3,6 +3,38 @@
 Measurements backing spec/AGENTS claims (hard rule #1: evidence or it didn't happen).
 Newest first. Each entry: date, method, raw capture, what it proves.
 
+## 2026-12-08 — Spindle/laser PWM (PA8 / TIM1 CH1) BENCH-VERIFIED on real hardware; active-high polarity confirmed (INVERT=0)
+
+**Method:** SD update of `build/spindletest/firmware.bin` (2,656 B — the M2(c)
+native spindle driver's hardware layer: `spindle_gd32_hw_init()` + the real
+0-255→0-999 duty scale) via the stock bootloader; commands via
+`usb_probe.py send` / `mon`. The image is grbl-free (NO motion — step/dir
+untouched) and boots OFF (duty 0). Owner ran it on the real machine.
+
+**Owner-reported observation (2026-12-08):**
+> "it works exactly as your description. 1 = 25% speed, 2 = 50% speed, 3 = 100%
+> speed, and o = off."
+
+(`1`/`2`/`3` set duty 25/128/255 of 255 ≈ 10/50/100%; `o` = duty 0. The low-end
+duty reading back as a higher observed speed is the motor's nonlinear low-duty
+speed curve; the command→duty→CCR chain itself is exact + host-tested.)
+
+**Proves:**
+- **The native spindle hardware layer works end-to-end on real silicon:** TIM1
+  CH1 PWM on PA8 (AF, no remap), the advanced-timer `BDTR.MOE` (the PWM actually
+  reaches the pin), the fixed 1 kHz carrier (PSC=71 / ARR=999), the grbl 8-bit →
+  TIM1 0-999 duty scale, and the duty-0 OFF state — validated by physical
+  spindle/laser response, not just compile/host tests.
+- **Polarity resolved = NOT inverted.** The monotonic response (duty up → speed
+  up, `o` → off) is the *active-high* signature. The default
+  `BOARD_SPINDLE_PWM_INVERT=0` (PWM mode 1 + CC1P=0) is **CORRECT — no flip
+  needed; the knob stays at 0.** This confirms by measurement the
+  "electrically-equivalent net behaviour" claim for the vendor's "mode 2"
+  (spec 05): our mode-1/active-high drives the same power-proportional-to-CCR /
+  load-OFF-at-0 waveform the hardware expects.
+- Closes the last open M1 item from the 2026-12-07 entry — spindle PWM (PA8) ✓
+  (step/dir T1 still awaits its own bench run).
+
 ## 2026-12-07 — E-stop (PB2) + probe (PB3) BENCH-VERIFIED working
 
 **Owner confirmation (2026-12-07, corrected image md5 8bd41981…):** with

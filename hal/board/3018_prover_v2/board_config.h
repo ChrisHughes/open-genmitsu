@@ -82,10 +82,12 @@
          enable).
      1 = active-low  (CC1P=1): duty 0 drives the pin HIGH — for a board whose
          spindle/laser enable is inverted.
-   BENCH-VERIFY (owner 2026-12-08: resolved by a real-hardware M3/M5 test, not a
-   scope). If the bench shows INVERTED power (S-min fast / S-max slow, or the
-   spindle runs on an OFF command), flip this to 1 — a one-line config change,
-   no code edit (spec 10 §4b "config, not guesses"). */
+   BENCH-VERIFIED 2026-12-08 (spindletest on the real machine: higher duty = more
+   speed, `o` = off — the active-high signature; INVERT=0 is CORRECT, no flip
+   needed — see docs/bench_evidence.md). The flip-to-1 escape hatch stays for any
+   future board that shows INVERTED power (S-min fast / S-max slow, or runs on an
+   OFF command) — a one-line config change, no code edit (spec 10 §4b "config,
+   not guesses"). */
 #define BOARD_SPINDLE_PWM_INVERT 0
 /* Air-assist / direction-reverse relay — PA11. */
 #define BOARD_AIR_ASSIST_PORT 'A'
