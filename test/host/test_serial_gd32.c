@@ -1,0 +1,160 @@
+/*
+  test_serial_gd32.c — host unit test for the GD32 host-serial port
+  (hal/gd32f103/serial_gd32.c, M2(c)).
+
+  Compiles the REAL serial_gd32.c (grbl serial.c ring buffer + the GD32 USART1
+  RX/TX ISRs) against the avr_compat shims + a tiny GD32-register stub, then
+  exercises the actual serial functions: the RX/TX ring-buffer logic, the
+  realtime-command dispatch in the RX ISR, and the TX streaming in the UDRE ISR.
+  No hardware — the GD32 USART1 registers are a RAM-backed stub.
+
+  Part of open-genmitsu. GPLv3.
+*/
+#include <stdio.h>
+#include <stdint.h>
+#include <string.h>
+
+/* ---- GD32 register relocation for the host test ----
+   serial_gd32.c accesses the USART1 / NVIC registers through gd32f103.h's
+   USART1_BASE / NVIC_BASE. With -DOG_TEST_REGISTER_BASE_RELOCATE those resolve
+   to the og_test_usart1_base / og_test_nvic_base symbols, which we strong-define
+   here and initialise (in main) to point at a RAM register block — so the REAL
+   serial_gd32.c register code runs on the host, unmodified. */
+#include "grbl.h"   /* pulls gd32f103.h (relocated USART1_BASE / NVIC_BASE) */
+
+/* RAM register block the relocated bases point at. */
+#define OG_REG_BLOCK_SIZE 64
+static uint32_t og_reg_block[OG_REG_BLOCK_SIZE] __attribute__((aligned(16)));
+/* Strong definitions of the relocation symbols (gd32f103.h declares them extern
+   under OG_TEST_REGISTER_BASE_RELOCATE). Values set in main() to &og_reg_block.
+   uintptr_t (not uint32_t) so the 64-bit host address is not truncated. */
+uintptr_t og_test_usart1_base;   /* USART1 SR/DR/BRR/CR1 base */
+uintptr_t og_test_nvic_base;     /* NVIC bank-1 stubs base */
+
+/* Convenience accessors into the relocated USART1 block (offsets per gd32f103.h). */
+#define REG_USART1_SR   (*(volatile uint32_t *)(og_test_usart1_base + 0x00UL))
+#define REG_USART1_DR   (*(volatile uint32_t *)(og_test_usart1_base + 0x04UL))
+#define REG_USART1_CR1  (*(volatile uint32_t *)(og_test_usart1_base + 0x0CUL))
+
+/* uart1_init is reused from uart_gd32f103.c (not compiled here); stub it. */
+void uart1_init(uint32_t baud) { (void)baud; }
+system_t sys;
+volatile uint8_t sys_rt_exec_state = 0;
+volatile uint8_t sys_rt_exec_motion_override = 0;
+volatile uint8_t sys_rt_exec_accessory_override = 0;
+int g_mc_reset_calls = 0;
+void mc_reset(void) { g_mc_reset_calls++; }
+void system_set_exec_state_flag(uint8_t mask) { sys_rt_exec_state |= mask; }
+void system_set_exec_motion_override_flag(uint8_t mask) { sys_rt_exec_motion_override |= mask; }
+void system_set_exec_accessory_override_flag(uint8_t mask) { sys_rt_exec_accessory_override |= mask; }
+
+#include "serial_gd32.h"
+
+static int g_checks = 0;
+static int g_failed = 0;
+#define CHECK(cond, msg) \
+  do { \
+    g_checks++; \
+    if (!(cond)) { \
+      g_failed++; \
+      printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, msg); \
+    } \
+  } while (0)
+
+/* Feed one byte through the RX ISR (simulate the hardware setting RBNE + DR). */
+static void rx_feed(uint8_t data)
+{
+  REG_USART1_DR = data;
+  REG_USART1_SR = USART_SR_RXNE;
+  avr_isr_SERIAL_RX();
+}
+
+/* Ring-buffer logic: serial_write / serial_read / counts / reset.
+   grbl semantics: serial_get_rx_buffer_available() = FREE space (= RX_BUFFER_SIZE
+   when empty); serial_get_rx_buffer_count() = USED bytes. */
+static void test_ring_buffer(void)
+{
+  printf("test_ring_buffer\n");
+  /* Phase 1 — empty state (head==tail==0). */
+  CHECK(serial_read() == SERIAL_NO_DATA, "empty rx -> SERIAL_NO_DATA");
+  CHECK(serial_get_rx_buffer_available() == RX_BUFFER_SIZE, "empty rx: available = RX_BUFFER_SIZE (free)");
+  CHECK(serial_get_rx_buffer_count() == 0, "empty rx: count = 0 (used)");
+  CHECK(serial_get_tx_buffer_count() == 0, "empty tx count = 0");
+
+  /* Phase 2 — fill to capacity from the clean state, then confirm overflow drops. */
+  for (int i = 0; i < RX_BUFFER_SIZE; i++) { rx_feed((uint8_t)('a' + (i % 26))); }
+  CHECK(serial_get_rx_buffer_available() == 0, "rx full: available = 0");
+  CHECK(serial_get_rx_buffer_count() == RX_BUFFER_SIZE, "rx full: count = RX_BUFFER_SIZE");
+  rx_feed('Z'); /* one past full must be dropped */
+  CHECK(serial_get_rx_buffer_available() == 0, "rx overflow: available stays 0");
+  CHECK(serial_get_rx_buffer_count() == RX_BUFFER_SIZE, "rx overflow: count stays full");
+
+  /* Phase 3 — drain and verify FIFO order. */
+  for (int i = 0; i < RX_BUFFER_SIZE; i++) {
+    uint8_t expect = (uint8_t)('a' + (i % 26));
+    CHECK(serial_read() == expect, "rx drains in FIFO order");
+  }
+  CHECK(serial_read() == SERIAL_NO_DATA, "rx empty after full drain");
+
+  /* Phase 4 — TX buffer: serial_write queues; the UDRE ISR streams it out. */
+  serial_write('X');
+  serial_write('Y');
+  CHECK(serial_get_tx_buffer_count() == 2, "two bytes queued in tx");
+  CHECK((REG_USART1_CR1 & USART_CR1_TBEIE) != 0, "serial_write arms TBEIE");
+  avr_isr_SERIAL_UDRE(); /* sends 'X' */
+  CHECK((REG_USART1_DR & 0xFF) == 'X', "UDRE ISR sent first byte");
+  CHECK(serial_get_tx_buffer_count() == 1, "tx count decremented");
+  avr_isr_SERIAL_UDRE(); /* sends 'Y', drains */
+  CHECK((REG_USART1_DR & 0xFF) == 'Y', "UDRE ISR sent second byte");
+  CHECK(serial_get_tx_buffer_count() == 0, "tx drained");
+  CHECK((REG_USART1_CR1 & USART_CR1_TBEIE) == 0, "TBEIE cleared when tx drained");
+
+  /* Phase 5 — serial_reset_read_buffer discards pending RX bytes (functional). */
+  rx_feed('q'); rx_feed('w');
+  serial_reset_read_buffer();
+  CHECK(serial_read() == SERIAL_NO_DATA, "reset_read_buffer drains rx -> NO_DATA");
+}
+
+/* Realtime-command dispatch in the RX ISR. */
+static void test_realtime_dispatch(void)
+{
+  printf("test_realtime_dispatch\n");
+  sys_rt_exec_state = 0; g_mc_reset_calls = 0;
+
+  rx_feed(CMD_RESET);
+  CHECK(g_mc_reset_calls == 1, "CMD_RESET invokes mc_reset()");
+
+  rx_feed(CMD_STATUS_REPORT);
+  CHECK((sys_rt_exec_state & EXEC_STATUS_REPORT) != 0, "'?' sets EXEC_STATUS_REPORT");
+
+  rx_feed(CMD_CYCLE_START);
+  CHECK((sys_rt_exec_state & EXEC_CYCLE_START) != 0, "'~' sets EXEC_CYCLE_START");
+
+  rx_feed(CMD_FEED_HOLD);
+  CHECK((sys_rt_exec_state & EXEC_FEED_HOLD) != 0, "'!' sets EXEC_FEED_HOLD");
+
+  /* Extended-ASCII override (feed coarse+) sets the motion override flag. */
+  sys_rt_exec_motion_override = 0;
+  rx_feed(CMD_FEED_OVR_COARSE_PLUS);
+  CHECK((sys_rt_exec_motion_override & EXEC_FEED_OVR_COARSE_PLUS) != 0, "feed-ovr+ sets motion override");
+
+  /* A normal g-code char must NOT set any exec flag — it goes to the RX buffer. */
+  sys_rt_exec_state = 0;
+  uint8_t before = serial_get_rx_buffer_count();
+  rx_feed('G');
+  CHECK(serial_get_rx_buffer_count() == (uint8_t)(before + 1), "g-code char buffered (count+1), not dispatched");
+  CHECK((sys_rt_exec_state & (EXEC_STATUS_REPORT|EXEC_CYCLE_START|EXEC_FEED_HOLD|EXEC_RESET)) == 0,
+        "g-code char sets no exec flag");
+}
+
+int main(void)
+{
+  /* Point the relocated register bases at the RAM block before any ISR runs. */
+  og_test_usart1_base = (uintptr_t)&og_reg_block[0];
+  og_test_nvic_base   = (uintptr_t)&og_reg_block[16];
+  printf("== serial_gd32 host unit tests ==\n");
+  test_ring_buffer();
+  test_realtime_dispatch();
+  printf("-- %d/%d checks passed --\n", g_checks - g_failed, g_checks);
+  return g_failed ? 1 : 0;
+}

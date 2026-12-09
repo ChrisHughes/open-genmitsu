@@ -105,13 +105,26 @@ build/test_spindle_gd32: hal/gd32f103/spindle_gd32.h test/host/test_spindle_gd32
 	$(CC_HOST) -std=c11 -Wall -Wextra -Werror -O2 -g -Ihal/gd32f103 \
 	  -o $@ test/host/test_spindle_gd32.c -lm
 
-test: build/test_air_assist build/test_gpio_pure build/test_cpu_map build/test_stepper_gd32 build/test_spindle_gd32
+# GD32 host-serial port (M2(c)). Compiles the REAL serial_gd32.c (grbl serial.c
+# ring buffer + GD32 USART1 ISRs) against the avr_compat shims + a RAM-backed
+# register stub; exercises ring buffer + realtime dispatch + TX streaming.
+build/test_serial_gd32: hal/gd32f103/serial_gd32.c hal/gd32f103/serial_gd32.h \
+                        hal/gd32f103/gd32f103.h test/host/test_serial_gd32.c
+	@mkdir -p build
+	$(CC_HOST) -std=c11 -Wall -Wextra -O2 -g \
+	  -DOG_TEST_REGISTER_BASE_RELOCATE \
+	  -Ihal/gd32f103/avr_compat -Ihal/gd32f103 -Ihal/board/3018_prover_v2 -Igrbl/grbl \
+	  -include hal/gd32f103/cpu_map_gd32.h \
+	  -o $@ test/host/test_serial_gd32.c hal/gd32f103/serial_gd32.c -lm
+
+test: build/test_air_assist build/test_gpio_pure build/test_cpu_map build/test_stepper_gd32 build/test_spindle_gd32 build/test_serial_gd32
 	@echo "== running host unit tests =="
 	@./build/test_air_assist
 	@./build/test_gpio_pure
 	@./build/test_cpu_map
 	@./build/test_stepper_gd32
 	@./build/test_spindle_gd32
+	@./build/test_serial_gd32
 
 # ---- ARM core size probe (compile-only; validates the lean budget) ----
 build/size/%.o: grbl/grbl/%.c $(GRBL_HDRS) $(HAL_HDRS)
@@ -164,6 +177,20 @@ spindle: build/size/spindle_gd32.o build/size/spindle_hw_gd32.o
 	@$(SZ_ARM) build/size/spindle_gd32.o build/size/spindle_hw_gd32.o
 	@echo "  compile-only; spindle_init is wired by main in M2(c)."
 	@echo "  spindle_hw_gd32.o = grbl-free TIM1/PA8 layer (shared with spindletest)."
+
+# ---- Host-serial port compile probe (M2(c)) ----
+# serial_gd32.c = grbl serial.c ring buffer + GD32 USART1 RX/TX ISRs (grbl
+# headers + cpu_map_gd32.h force-include). COMPILE-ONLY: serial_init/serial_*
+# link with the port surface; avr_isr_SERIAL_RX/UDRE are wired by the startup
+# vector table. uart1_init (reused) lives in uart_gd32f103.c (port-layer flags).
+build/size/serial_gd32.o: hal/gd32f103/serial_gd32.c $(GRBL_HDRS) $(HAL_HDRS) $(BOARD_HDRS)
+	@mkdir -p build/size
+	$(CC_ARM) $(ARM_FLAGS) -c $< -o $@
+
+serial: build/size/serial_gd32.o
+	@echo "== host-serial port (M2(c)) compiled for Cortex-M3 (-Os) =="
+	@$(SZ_ARM) build/size/serial_gd32.o
+	@echo "  compile-only; avr_isr_SERIAL_RX/UDRE wired by startup vector table."
 
 # ---- banner test firmware (minimal boot+UART; proves the SD flash chain) ----
 BANNER_LDS   := hal/gd32f103/gd32f103_app.ld

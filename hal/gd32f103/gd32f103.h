@@ -247,6 +247,12 @@
 #define TIM2_IRQn             28
 #define TIM3_IRQn             29
 #define TIM4_IRQn             30
+/* USART1 host UART. GD32F10x UM Table 6-2 (Interrupt vector table): "USART0
+   global interrupt" = IRQ 38 (vector 54); on GD32F10x the APB2 host USART is
+   named USART0 @ 0x40013800 (STM32F103 "USART1") — the banner-proven UART on
+   PA9/PA10. IRQ 38 >= 32 -> its enable/pending live in NVIC BANK 1 (ISER1/
+   ICER1/ISPR1/ICPR1 below), NOT the bank-0 ISER0 the stepper (IRQ28/29) uses. */
+#define USART1_IRQn           38
 
 /* NVIC (Cortex-M3 system-control space) — interrupt enable / pending / priority.
    ISER/ICER/ISPR/ICPR are 32-bit banks; IRQ n (< 32) lives in bank 0. IPR is
@@ -256,15 +262,35 @@
    (numerically lower) than TIM2 (step-rate) so the step pulse always terminates
    on time even while the step ISR is mid-Bresenham. SysTick is polling-only
    (system_gd32f103.c), so it never competes with the stepper IRQs. */
+#ifdef OG_TEST_REGISTER_BASE_RELOCATE
+extern uintptr_t og_test_nvic_base;    /* strong in test -> RAM stub base */
+#define NVIC_BASE             og_test_nvic_base
+#else
 #define NVIC_BASE             0xE000E100UL
+#endif
 #define NVIC_ISER0            (*(volatile uint32_t *)(NVIC_BASE + 0x000UL))
 #define NVIC_ICER0            (*(volatile uint32_t *)(NVIC_BASE + 0x080UL))
 #define NVIC_ISPR0            (*(volatile uint32_t *)(NVIC_BASE + 0x100UL))
 #define NVIC_ICPR0            (*(volatile uint32_t *)(NVIC_BASE + 0x280UL))
+/* NVIC bank 1 (IRQ 32..63): USART1 (IRQ 38) enable/clear live here. */
+#define NVIC_ISER1            (*(volatile uint32_t *)(NVIC_BASE + 0x004UL))
+#define NVIC_ICER1            (*(volatile uint32_t *)(NVIC_BASE + 0x084UL))
+#define NVIC_ISPR1            (*(volatile uint32_t *)(NVIC_BASE + 0x104UL))
+#define NVIC_ICPR1            (*(volatile uint32_t *)(NVIC_BASE + 0x284UL))
 #define NVIC_IPR(n)           (*(volatile uint8_t *)(0xE000E400UL + (n)))
 
-/* ---- USART1 (APB2) ---- */
+/* ---- USART1 (APB2) ----
+   The peripheral base addresses are macro-relocatable for host unit tests: with
+   -DOG_TEST_REGISTER_BASE_RELOCATE they resolve to the og_test_usart1_base /
+   og_test_nvic_base symbols (strong-defined in the test to a RAM stub), so the
+   REAL serial_gd32.c register code runs on the host. On target the macro path is
+   taken and the real GD32F103 addresses are used (no variable, no .data cost). */
+#ifdef OG_TEST_REGISTER_BASE_RELOCATE
+extern uintptr_t og_test_usart1_base;  /* strong in test_serial_gd32.c -> RAM */
+#define USART1_BASE          og_test_usart1_base
+#else
 #define USART1_BASE          0x40013800UL
+#endif
 #define USART1_SR            (*(volatile uint32_t *)(USART1_BASE + 0x00UL))
 #define USART1_DR            (*(volatile uint32_t *)(USART1_BASE + 0x04UL))
 #define USART1_BRR           (*(volatile uint32_t *)(USART1_BASE + 0x08UL))
@@ -273,9 +299,18 @@
 #define USART_SR_RXNE        (1UL << 5)
 #define USART_SR_TC          (1UL << 6)
 #define USART_SR_TXE         (1UL << 7)
+#define USART_SR_IDLE        (1UL << 4)
+#define USART_SR_ORERR       (1UL << 3)   /* overrun error (RXNE not cleared before next frame) */
 #define USART_CR1_RE         (1UL << 2)
 #define USART_CR1_TE         (1UL << 3)
 #define USART_CR1_UE         (1UL << 13)
+/* USART_CTL0 interrupt/enable bits (GD32F10x UM 16.4.4 = ST STM32F103 CR1):
+   RBNEIE = RXNE interrupt enable, TBEIE = TXE interrupt enable, TCIE = TC
+   interrupt enable, IDLEIE = IDLE-line interrupt enable. */
+#define USART_CR1_RBNEIE     (1UL << 5)
+#define USART_CR1_TBEIE      (1UL << 7)
+#define USART_CR1_TCIE       (1UL << 6)
+#define USART_CR1_IDLEIE     (1UL << 4)
 
 /* Vector table base for this image (app slot behind the vendor bootloader). */
 #define APP_VECTOR_BASE      0x08006800UL
