@@ -106,6 +106,32 @@
 #define FLASH_ACR_LATENCY_2WS (0x2UL)
 #define FLASH_ACR_LATENCY_MASK (0x7UL)
 
+/* ---- FMC (flash controller) — GD32F10x UM §2.4, base 0x40022000 ----
+   Offset 0x00 is the wait-state register (FLASH_ACR above; the UM calls it
+   FMC_WS, WSCNT[2:0] — 2 WS @72 MHz = 0b010, confirming FLASH_ACR_LATENCY_2WS).
+   The settings/EEPROM page driver (flash_gd32.c / eeprom_gd32.c) uses the
+   KEY0/STAT0/CTL0/ADDR0 registers below. GD32 names differ from STM32's
+   FLASH_KEYR/FLASH_SR/FLASH_CR/FLASH_AR but the offsets/sequence match RM0008. */
+#define FMC_BASE              0x40022000UL
+#define FMC_KEY0              (*(volatile uint32_t *)(FMC_BASE + 0x04UL))
+#define FMC_STAT0             (*(volatile uint32_t *)(FMC_BASE + 0x0CUL))
+#define FMC_CTL0              (*(volatile uint32_t *)(FMC_BASE + 0x10UL))
+#define FMC_ADDR0             (*(volatile uint32_t *)(FMC_BASE + 0x14UL))
+/* FMC_KEY0 unlock sequence (UM §2.3.3): two writes clear the CTL0 LK bit. */
+#define FMC_KEY0_UNLOCK1      0x45670123UL
+#define FMC_KEY0_UNLOCK2      0xCDEF89ABUL
+/* FMC_CTL0 command/control bits (UM §2.4.5; reset value 0x80 = LK set). */
+#define FMC_CTL0_PG           (1UL << 0)   /* main-flash program command      */
+#define FMC_CTL0_PER          (1UL << 1)   /* main-flash page-erase command   */
+#define FMC_CTL0_MER          (1UL << 2)   /* main-flash mass-erase command   */
+#define FMC_CTL0_START        (1UL << 6)   /* send erase command (self-clears)*/
+#define FMC_CTL0_LK           (1UL << 7)   /* lock FMC_CTL0                   */
+/* FMC_STAT0 status bits (UM §2.4.4). */
+#define FMC_STAT0_BUSY        (1UL << 0)   /* operation in progress           */
+#define FMC_STAT0_PGERR       (1UL << 2)   /* program to a non-erased address */
+#define FMC_STAT0_WPERR       (1UL << 4)   /* erase/program on a protected page */
+#define FMC_STAT0_ENDF        (1UL << 5)   /* end of operation (write-1-clear)*/
+
 /* ---- GPIOA / GPIOB / GPIOC ----
    Identical register offsets across ports. GD32 set/clear = BOP/BC (see note
    above): BOP[15:0] = set bits, BC[15:0] = clear bits (atomic, no read-modify-

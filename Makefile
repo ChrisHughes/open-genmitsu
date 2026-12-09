@@ -64,7 +64,7 @@ HAL_HDRS   := $(wildcard hal/gd32f103/*.h) \
 BOARD_HDRS := $(wildcard hal/board/*/*.h)
 GRBL_HDRS  := $(wildcard grbl/grbl/*.h)
 
-.PHONY: all test size stepper spindle banner iotest spindletest firmware clean
+.PHONY: all test size stepper spindle eeprom banner iotest spindletest firmware clean
 all: test
 
 # ---- host unit tests (mocked HAL) ----
@@ -117,7 +117,16 @@ build/test_serial_gd32: hal/gd32f103/serial_gd32.c hal/gd32f103/serial_gd32.h \
 	  -include hal/gd32f103/cpu_map_gd32.h \
 	  -o $@ test/host/test_serial_gd32.c hal/gd32f103/serial_gd32.c -lm
 
-test: build/test_air_assist build/test_gpio_pure build/test_cpu_map build/test_stepper_gd32 build/test_spindle_gd32 build/test_serial_gd32
+# GD32 settings/EEPROM persistence (M2(c), spec 08 §4). Compiles the REAL
+# eeprom_gd32.c (grbl eeprom byte API over a page-buffered flash mirror) against
+# stubbed flash_gd32 functions backed by a RAM model of the 1 KB settings page;
+# exercises byte access, verbatim checksum blocks, commit/erase/program, and
+# round-trip. No register relocation (uses the real 0x0801E000 page address).
+build/test_eeprom_gd32: hal/gd32f103/eeprom_gd32.c hal/gd32f103/eeprom_gd32.h hal/gd32f103/flash_gd32.h test/host/test_eeprom_gd32.c
+	@mkdir -p build
+	$(CC_HOST) -std=c11 -Wall -Wextra -O2 -g -Ihal/gd32f103 -Igrbl/grbl -o $@ test/host/test_eeprom_gd32.c hal/gd32f103/eeprom_gd32.c
+
+test: build/test_air_assist build/test_gpio_pure build/test_cpu_map build/test_stepper_gd32 build/test_spindle_gd32 build/test_serial_gd32 build/test_eeprom_gd32
 	@echo "== running host unit tests =="
 	@./build/test_air_assist
 	@./build/test_gpio_pure
@@ -125,6 +134,7 @@ test: build/test_air_assist build/test_gpio_pure build/test_cpu_map build/test_s
 	@./build/test_stepper_gd32
 	@./build/test_spindle_gd32
 	@./build/test_serial_gd32
+	@./build/test_eeprom_gd32
 
 # ---- ARM core size probe (compile-only; validates the lean budget) ----
 build/size/%.o: grbl/grbl/%.c $(GRBL_HDRS) $(HAL_HDRS)
@@ -191,6 +201,26 @@ serial: build/size/serial_gd32.o
 	@echo "== host-serial port (M2(c)) compiled for Cortex-M3 (-Os) =="
 	@$(SZ_ARM) build/size/serial_gd32.o
 	@echo "  compile-only; avr_isr_SERIAL_RX/UDRE wired by startup vector table."
+
+# ---- Settings/EEPROM persistence compile probe (M2(c), spec 08 §4) ----
+# eeprom_gd32.c = grbl eeprom byte API over a page-buffered flash mirror (needs
+# grbl's eeprom.h); flash_gd32.c = FMC driver (port-layer, no grbl). Compiled
+# with port-layer flags + -Igrbl/grbl, NOT the cpu_map_gd32.h force-include
+# (neither file uses the pin map). COMPILE-ONLY: eeprom_gd32_init/commit are
+# wired by main in task_0006.
+EEPROM_FLAGS := -mcpu=cortex-m3 -mthumb -Os -std=gnu11 -g -Ihal/gd32f103 -I$(BOARD_DIR) -Igrbl/grbl
+build/size/eeprom_gd32.o: hal/gd32f103/eeprom_gd32.c $(GRBL_HDRS) $(HAL_HDRS) $(BOARD_HDRS)
+	@mkdir -p build/size
+	$(CC_ARM) $(EEPROM_FLAGS) -c $< -o $@
+
+build/size/flash_gd32.o: hal/gd32f103/flash_gd32.c $(HAL_HDRS) $(BOARD_HDRS)
+	@mkdir -p build/size
+	$(CC_ARM) $(EEPROM_FLAGS) -c $< -o $@
+
+eeprom: build/size/eeprom_gd32.o build/size/flash_gd32.o
+	@echo "== settings/EEPROM persistence (M2(c), spec 08 §4) compiled for Cortex-M3 (-Os) =="
+	@$(SZ_ARM) build/size/eeprom_gd32.o build/size/flash_gd32.o
+	@echo "  compile-only; eeprom_gd32_init/commit wired by main (task_0006)."
 
 # ---- banner test firmware (minimal boot+UART; proves the SD flash chain) ----
 BANNER_LDS   := hal/gd32f103/gd32f103_app.ld
