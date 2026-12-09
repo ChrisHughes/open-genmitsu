@@ -10,15 +10,17 @@
   This file reproduces those ring buffers VERBATIM (host-testable: the pure
   logic compiles standalone) and replaces the three AVR pieces with GD32
   USART1 (host UART, PA9/PA10, 115200 8N1):
-    - serial_init():      reuse uart1_init() (clocks/pins/BRR/UE|TE|RE), then
-                          enable the RXNE + TXE interrupts + NVIC (USART1 = IRQ
-                          38, NVIC bank 1).
+    - serial_init():      reuse uart1_init() (clocks/pins/BRR/UE|TE|RE), then arm
+                          the RXNE interrupt + the USART1 NVIC line (IRQ 37, bank 1).
+                          TBEIE is armed per-byte by serial_write(), like grbl.
     - avr_isr_SERIAL_RX:  the ISR(SERIAL_RX) body — realtime-command dispatch +
                           RX ring-buffer write (reads USART1_DR).
     - avr_isr_SERIAL_UDRE: the ISR(SERIAL_UDRE) body — TX ring-buffer streaming
                           (writes USART1_DR, clears TBEIE when drained).
-  The ISR symbols are wired into the vector table by startup_gd32f103.s (the
-  ISR(vect) shim turns them into plain functions avr_isr_SERIAL_*).
+    - USART1_IRQHandler:  the single M3 vector for IRQ 37; reads STAT and routes to
+                          the RX / UDRE bodies above (grbl has two AVR vectors).
+  startup_gd32f103.s points vector 53 (IRQ 37) at USART1_IRQHandler (weak default
+  = Default_Handler, so banner/iotest, which link no serial, still resolve).
 
   Part of open-genmitsu. GPLv3.
 */
@@ -76,11 +78,14 @@ uint8_t serial_get_tx_buffer_count()
 void serial_init()
 {
   uart1_init(BAUD_RATE);
-  // RX-not-empty + TX-buffer-empty interrupts (grbl: RXCIE0 + UDRIE0). The
+  // Arm the RX-not-empty interrupt ONLY — grbl enables RXCIE0 here, NOT UDRIE0.
+  // The TX-buffer-empty interrupt (TBEIE) is armed per-byte by serial_write(),
+  // mirroring grbl's UDRIE0; arming it here with an empty TX buffer would fire a
+  // spurious TXE interrupt at once (TXE is set at reset) and stream garbage. The
   // RXNE interrupt also fires on overrun (RBNEIE covers ORERR), so a lost byte
   // still re-syncs the reader via the ORERR clear in avr_isr_SERIAL_RX.
-  USART1_CR1 |= (USART_CR1_RBNEIE | USART_CR1_TBEIE);
-  // USART1 = IRQ 38 (>= 32) -> NVIC bank 1. Clear any pending, then enable.
+  USART1_CR1 |= USART_CR1_RBNEIE;
+  // USART1 = IRQ 37 (>= 32) -> NVIC bank 1. Clear any pending, then enable.
   NVIC_ICPR1 = (1UL << (USART1_IRQn - 32UL));
   NVIC_ISER1 = (1UL << (USART1_IRQn - 32UL));
 }
@@ -211,4 +216,21 @@ void avr_isr_SERIAL_RX(void)
 void serial_reset_read_buffer()
 {
   serial_rx_buffer_tail = serial_rx_buffer_head;
+}
+
+
+// USART1 global interrupt (IRQ 37) — the single Cortex-M3 vector for the host
+// UART. grbl's AVR core has TWO USART vectors (USART_RX_vect + USART_UDRE_vect);
+// M3 gives one per peripheral IRQ, so this dispatcher reads the GD32 STAT register
+// once and routes to the matching handler body:
+//   RBNE/RXNE -> avr_isr_SERIAL_RX    (grbl ISR(SERIAL_RX), armed by RXCIE0)
+//   TXE       -> avr_isr_SERIAL_UDRE  (grbl ISR(SERIAL_UDRE), armed by UDRIE0)
+// A condition not set in this snapshot keeps its interrupt line asserted, so the
+// NVIC re-enters here and it is handled on the next pass. RX is serviced first to
+// drain DR promptly and avoid an overrun.
+void USART1_IRQHandler(void)
+{
+  uint32_t sr = USART1_SR;
+  if (sr & USART_SR_RXNE) { avr_isr_SERIAL_RX(); }
+  if (sr & USART_SR_TXE)  { avr_isr_SERIAL_UDRE(); }
 }

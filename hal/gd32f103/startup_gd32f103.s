@@ -32,16 +32,21 @@
     .word 0                       /* reserved */
     .word PendSV_Handler
     .word SysTick_Handler
-    /* Peripheral IRQs. IRQ28 (TIM2, vector index 44) = stepper step-rate ISR and
-       IRQ29 (TIM3, vector index 45) = step-pulse-reset ISR are wired to the
-       native stepper engine (stepper_gd32.c) via the weak aliases below; every
-       other IRQ defaults (banner/iotest link no stepper and use none). */
+    /* Peripheral IRQs. IRQ28 (TIM2, vector index 44) = stepper step-rate ISR,
+       IRQ29 (TIM3, vector index 45) = step-pulse-reset ISR, and IRQ37 (USART1,
+       vector index 53) = host-UART RX/TX dispatcher are wired to the native
+       engines (stepper_gd32.c / serial_gd32.c) via the weak aliases below; every
+       other IRQ defaults (banner/iotest link neither engine and use none). */
     .rept 28
     .word Default_Handler
     .endr
     .word TIM2_IRQHandler    /* IRQ28 = vector index 44: step-rate ISR   */
     .word TIM3_IRQHandler    /* IRQ29 = vector index 45: pulse-reset ISR */
-    .rept 12
+    .rept 7                  /* IRQ30-36 = vector index 46-52            */
+    .word Default_Handler
+    .endr
+    .word USART1_IRQHandler  /* IRQ37 = vector index 53: host UART RX/TX */
+    .rept 4                  /* IRQ38-41 = vector index 54-57            */
     .word Default_Handler
     .endr
 
@@ -73,6 +78,11 @@
     .thumb_set TIM2_IRQHandler, Default_Handler
     .weak TIM3_IRQHandler
     .thumb_set TIM3_IRQHandler, Default_Handler
+    /* Host-UART dispatcher (M2(c)). Weak so banner/iotest (which do not link
+       serial_gd32.c) still resolve to Default_Handler; the firmware build's
+       strong USART1_IRQHandler in serial_gd32.c overrides this. */
+    .weak USART1_IRQHandler
+    .thumb_set USART1_IRQHandler, Default_Handler
 
 /* ---- Reset handler ---- */
     .thumb_func

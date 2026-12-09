@@ -147,6 +147,60 @@ static void test_realtime_dispatch(void)
         "g-code char sets no exec flag");
 }
 
+/* USART1_IRQHandler dispatcher: the single M3 vector for IRQ 37. grbl's AVR core
+   has TWO USART vectors (RX + UDRE); M3 has one per peripheral IRQ, so the
+   dispatcher must read STAT and route RXNE -> RX body, TXE -> UDRE body. */
+static void test_dispatcher(void)
+{
+  printf("test_dispatcher\n");
+
+  /* Start from clean buffers. */
+  serial_reset_read_buffer();                 /* RX empty */
+  while (serial_get_tx_buffer_count() > 0) {  /* drain any TX (safety) */
+    REG_USART1_SR = USART_SR_TXE;
+    USART1_IRQHandler();
+  }
+  CHECK(serial_get_rx_buffer_count() == 0, "dispatcher: rx empty at start");
+  CHECK(serial_get_tx_buffer_count() == 0, "dispatcher: tx empty at start");
+
+  /* RXNE alone -> RX body buffers the byte. */
+  REG_USART1_DR = 'R';
+  REG_USART1_SR = USART_SR_RXNE;
+  USART1_IRQHandler();
+  CHECK(serial_get_rx_buffer_count() == 1, "dispatcher: RXNE -> RX body buffers byte");
+  CHECK(serial_read() == 'R', "dispatcher: RXNE byte correct");
+
+  /* TXE alone -> UDRE body; queued bytes stream out one per call. */
+  serial_write('M');
+  serial_write('N');
+  CHECK(serial_get_tx_buffer_count() == 2, "dispatcher: 2 bytes queued");
+  REG_USART1_SR = USART_SR_TXE;
+  USART1_IRQHandler();
+  CHECK((REG_USART1_DR & 0xFF) == 'M', "dispatcher: TXE -> UDRE sends first byte");
+  CHECK(serial_get_tx_buffer_count() == 1, "dispatcher: tx 2->1");
+  REG_USART1_SR = USART_SR_TXE;
+  USART1_IRQHandler();
+  CHECK((REG_USART1_DR & 0xFF) == 'N', "dispatcher: TXE -> UDRE sends second byte");
+  CHECK(serial_get_tx_buffer_count() == 0, "dispatcher: tx drained");
+  CHECK((REG_USART1_CR1 & USART_CR1_TBEIE) == 0, "dispatcher: TBEIE cleared on drain");
+
+  /* RXNE + TXE together -> both bodies run. */
+  serial_write('Q');
+  REG_USART1_DR = 'B';
+  REG_USART1_SR = USART_SR_RXNE | USART_SR_TXE;
+  USART1_IRQHandler();
+  CHECK(serial_get_rx_buffer_count() == 1, "dispatcher: RXNE+TXE -> RX ran");
+  CHECK(serial_read() == 'B', "dispatcher: RXNE+TXE -> RX byte correct");
+  CHECK((REG_USART1_DR & 0xFF) == 'Q', "dispatcher: RXNE+TXE -> UDRE ran");
+  CHECK(serial_get_tx_buffer_count() == 0, "dispatcher: RXNE+TXE -> tx drained");
+
+  /* No flags set -> no body runs, no side effects. */
+  REG_USART1_SR = 0;
+  uint8_t rx_before = serial_get_rx_buffer_count();
+  USART1_IRQHandler();
+  CHECK(serial_get_rx_buffer_count() == rx_before, "dispatcher: no flags -> no side effect");
+}
+
 int main(void)
 {
   /* Point the relocated register bases at the RAM block before any ISR runs. */
@@ -155,6 +209,7 @@ int main(void)
   printf("== serial_gd32 host unit tests ==\n");
   test_ring_buffer();
   test_realtime_dispatch();
+  test_dispatcher();
   printf("-- %d/%d checks passed --\n", g_checks - g_failed, g_checks);
   return g_failed ? 1 : 0;
 }
