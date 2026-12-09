@@ -69,6 +69,7 @@
 #define RCC_APB2ENR_IOPBEN   (1UL << 3)
 #define RCC_APB2ENR_IOPCEN   (1UL << 4)
 #define RCC_APB2ENR_USART1EN (1UL << 14)
+#define RCC_APB2ENR_TIM1EN   (1UL << 11)   /* TIM1 advanced timer — spindle/laser PWM (A19) */
 
 /* ---- AFIO (remap / JTAG-SWD pin ownership) ----
    GD32F10x UM Rev3.0 (owner-provided public chip doc; kept OUT of git per
@@ -184,6 +185,33 @@
 #define TIM3_CCR3             (*(volatile uint32_t *)(TIM3_BASE + 0x3CUL))
 #define TIM3_CCR4             (*(volatile uint32_t *)(TIM3_BASE + 0x40UL))
 
+/* ---- TIM1 (APB2 advanced-control timer) — spindle/laser PWM (ledger A19) ----
+   Vendor-decoded (spec 05): TIM1 CH1 on PA8, base 0x40012C00 (CCR1 = 0x40012C34,
+   cross-checked), fixed 1 kHz carrier (PSC = 71 -> 1 MHz tick; ARR = 999); the
+   vendor fw uses PWM mode 2. TIM1 is an ADVANCED timer: unlike TIM2/TIM3 its
+   outputs require BDTR.MOE (main output enable) to reach the pin. Register
+   offsets from the ST CMSIS STM32F1xx header (public chip doc); GD32 is
+   register-compatible here (ledger A10). TIM1 needs no IRQ (PWM only). ---- */
+#define TIM1_BASE             0x40012C00UL
+#define TIM1_CR1              (*(volatile uint32_t *)(TIM1_BASE + 0x00UL))
+#define TIM1_CR2              (*(volatile uint32_t *)(TIM1_BASE + 0x04UL))
+#define TIM1_SMCR             (*(volatile uint32_t *)(TIM1_BASE + 0x08UL))
+#define TIM1_DIER             (*(volatile uint32_t *)(TIM1_BASE + 0x0CUL))
+#define TIM1_SR               (*(volatile uint32_t *)(TIM1_BASE + 0x10UL))
+#define TIM1_EGR              (*(volatile uint32_t *)(TIM1_BASE + 0x14UL))
+#define TIM1_CCMR1            (*(volatile uint32_t *)(TIM1_BASE + 0x18UL))
+#define TIM1_CCMR2            (*(volatile uint32_t *)(TIM1_BASE + 0x1CUL))
+#define TIM1_CCER             (*(volatile uint32_t *)(TIM1_BASE + 0x20UL))
+#define TIM1_CNT              (*(volatile uint32_t *)(TIM1_BASE + 0x24UL))
+#define TIM1_PSC              (*(volatile uint32_t *)(TIM1_BASE + 0x28UL))
+#define TIM1_ARR              (*(volatile uint32_t *)(TIM1_BASE + 0x2CUL))
+#define TIM1_RCR              (*(volatile uint32_t *)(TIM1_BASE + 0x30UL))
+#define TIM1_CCR1             (*(volatile uint32_t *)(TIM1_BASE + 0x34UL))
+#define TIM1_CCR2             (*(volatile uint32_t *)(TIM1_BASE + 0x38UL))
+#define TIM1_CCR3             (*(volatile uint32_t *)(TIM1_BASE + 0x3CUL))
+#define TIM1_CCR4             (*(volatile uint32_t *)(TIM1_BASE + 0x40UL))
+#define TIM1_BDTR             (*(volatile uint32_t *)(TIM1_BASE + 0x44UL))
+
 /* Timer bit encodings (ST CMSIS STM32F1xx). CEN/UDIS/URS/OPM/ARPE = CR1;
    UIE = DIER update-interrupt enable; UIF = SR update-interrupt flag;
    UG/CCxG = EGR software event generation. */
@@ -196,6 +224,17 @@
 #define TIM_SR_UIF            (1UL << 0)   /* update interrupt flag               */
 #define TIM_EGR_UG            (1UL << 0)   /* update generation (software trigger)*/
 #define TIM_EGR_CC2G          (1UL << 2)   /* capture/compare 2 generation        */
+
+/* TIM1 PWM channel encodings (ST CMSIS STM32F1xx). OC1M PWM mode 1 = 110;
+   OC1PE = output compare preload (duty latches at the period boundary ->
+   glitch-free per-segment updates). CC1E = CH1 output enable; CC1P = 0 ->
+   active-high. MOE (BDTR bit 15) is the advanced-timer main output enable —
+   REQUIRED for TIM1 CH1 to drive PA8 (the classic advanced-timer gotcha). */
+#define TIM_CCMR1_OC1M_PWM1   (0x6UL << 4) /* OC1M[2:0] = 110: PWM mode 1          */
+#define TIM_CCMR1_OC1PE       (1UL << 3)   /* OC1 output compare preload enable    */
+#define TIM_CCER_CC1E         (1UL << 0)   /* CH1 output active                    */
+#define TIM_CCER_CC1P         (1UL << 1)   /* CH1 polarity (0 = active-high)       */
+#define TIM_BDTR_MOE          (1UL << 15)  /* main output enable (advanced timer)  */
 
 /* RCC APB1 peripheral clock enables for the stepper timers (+ TIM4, the vendor
    tick / polled e-stop timer, for completeness). */

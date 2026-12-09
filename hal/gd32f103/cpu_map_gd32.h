@@ -139,8 +139,8 @@ extern volatile uint32_t og_compat_pcint_shadow; /* absorbs PCICR / PCMSK writes
    AVR cpu_map.h defined these (SPINDLE_PWM_OFF_VALUE = 0); since we suppress
    that header, the compat layer provides them. The stepper engine only needs the
    OFF value (written on segment load / rate-adjusted motion end); the native
-   spindle driver (ledger A19, M2(c)) owns the real TIM1 duty mapping and will
-   define MAX/MIN/RANGE alongside it. ---- */
+   spindle driver (ledger A19, M2(c)) owns the real TIM1 duty mapping and defines
+   MAX/MIN/RANGE in spindle_gd32.h. ---- */
 #define SPINDLE_PWM_OFF_VALUE     0
 
 /* ---- Homing / hard-limit inputs (board: PB6/7/8, GPIOB). grbl requires all

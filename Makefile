@@ -64,7 +64,7 @@ HAL_HDRS   := $(wildcard hal/gd32f103/*.h) \
 BOARD_HDRS := $(wildcard hal/board/*/*.h)
 GRBL_HDRS  := $(wildcard grbl/grbl/*.h)
 
-.PHONY: all test size stepper banner iotest firmware clean
+.PHONY: all test size stepper spindle banner iotest firmware clean
 all: test
 
 # ---- host unit tests (mocked HAL) ----
@@ -97,12 +97,21 @@ build/test_stepper_gd32: hal/gd32f103/stepper_gd32.h test/host/test_stepper_gd32
 	$(CC_HOST) -std=c11 -Wall -Wextra -Werror -O2 -g -Ihal/gd32f103 \
 	  -o $@ test/host/test_stepper_gd32.c
 
-test: build/test_air_assist build/test_gpio_pure build/test_cpu_map build/test_stepper_gd32
+# GD32 native spindle driver pure math (M2(c), ledger A19). Dependency-free
+# header (grbl PWM model + TIM1 geometry); host-only, no grbl/AVR deps. Uses
+# floor() -> link libm (-lm).
+build/test_spindle_gd32: hal/gd32f103/spindle_gd32.h test/host/test_spindle_gd32.c
+	@mkdir -p build
+	$(CC_HOST) -std=c11 -Wall -Wextra -Werror -O2 -g -Ihal/gd32f103 \
+	  -o $@ test/host/test_spindle_gd32.c -lm
+
+test: build/test_air_assist build/test_gpio_pure build/test_cpu_map build/test_stepper_gd32 build/test_spindle_gd32
 	@echo "== running host unit tests =="
 	@./build/test_air_assist
 	@./build/test_gpio_pure
 	@./build/test_cpu_map
 	@./build/test_stepper_gd32
+	@./build/test_spindle_gd32
 
 # ---- ARM core size probe (compile-only; validates the lean budget) ----
 build/size/%.o: grbl/grbl/%.c $(GRBL_HDRS) $(HAL_HDRS)
@@ -131,6 +140,20 @@ stepper: build/size/stepper_gd32.o
 	@echo "== native stepper engine (M2(b)) compiled for Cortex-M3 (-Os) =="
 	@$(SZ_ARM) build/size/stepper_gd32.o
 	@echo "  compile-only; links with the port surface + native spindle (A19) in M2(c)."
+
+# ---- Native spindle driver compile probe (M2(c), ledger A19) ----
+# Compiles hal/gd32f103/spindle_gd32.c for Cortex-M3 (grbl headers + the
+# cpu_map_gd32.h force-include) to validate the native spindle port against the
+# real toolchain. COMPILE-ONLY: spindle_init is called by main (M2(c)); the grbl
+# spindle_control.h API it implements links with the stepper + port surface.
+build/size/spindle_gd32.o: hal/gd32f103/spindle_gd32.c $(GRBL_HDRS) $(HAL_HDRS) $(BOARD_HDRS)
+	@mkdir -p build/size
+	$(CC_ARM) $(ARM_FLAGS) -c $< -o $@
+
+spindle: build/size/spindle_gd32.o
+	@echo "== native spindle driver (M2(c)/A19) compiled for Cortex-M3 (-Os) =="
+	@$(SZ_ARM) build/size/spindle_gd32.o
+	@echo "  compile-only; spindle_init is wired by main in M2(c)."
 
 # ---- banner test firmware (minimal boot+UART; proves the SD flash chain) ----
 BANNER_LDS   := hal/gd32f103/gd32f103_app.ld

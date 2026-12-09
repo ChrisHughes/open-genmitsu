@@ -5,8 +5,9 @@
   Step/dir pins are RESOLVED (T1, owner 48-pin trace: X=PA2/PA5, Y=PA3/PA6,
   Z=PA4/PA7) — configured as outputs held LOW (step low = no pulse; safe). The
   polarity/swap knobs are applied by the stepper layer (M2), not here.
-  PA8 (spindle/laser PWM) is a provisional plain output LOW until the TIM1 CH1
-  AF configuration lands (M2, ledger A19).
+  PA8 (spindle/laser PWM) is held LOW here (safe pre-init); spindle_init()
+  (hal/gd32f103/spindle_gd32.c, ledger A19) reconfigures it to TIM1_CH1 AF +
+  starts the 1 kHz PWM when the full port surface links (M2(c)).
 
   Part of open-genmitsu. GPLv3.
 */
@@ -73,6 +74,7 @@ void board_init_io(void)
   gpio_set(port_of(BOARD_STEP_ENABLE_PORT), BOARD_STEP_ENABLE_PIN);
   gpio_configure(port_of(BOARD_STEP_ENABLE_PORT), BOARD_STEP_ENABLE_PIN, GPIO_MODE_OUTPUT_PP);
 
-  /* --- Spindle/laser PWM: PA8 provisional plain output LOW until TIM1 lands. --- */
+  /* --- Spindle/laser PWM: PA8 held LOW (safe) here. spindle_init()
+         (spindle_gd32.c, A19) reconfigures it to TIM1_CH1 AF + starts the PWM. --- */
   out_low(port_of(BOARD_SPINDLE_PWM_PORT), BOARD_SPINDLE_PWM_PIN);
 }
