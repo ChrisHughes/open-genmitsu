@@ -6,6 +6,10 @@ Read-only by default. Modes:
   pins [seconds]   poll `?` and print the `Pn:` field so limit pins can be
                    identified by hand-toggling each switch while watching bits
   send LINE        send an arbitrary GRBL line (e.g. "$J=G91X5F600") and dump replies
+  reset [seconds]  send the realtime soft-reset byte (0x18) and capture RAW output
+                   (markers from `make firmware_dbg` are bare chars, no newline).
+                   Localizes the Candle2 soft-reset dead-end; stock fw answers 0x18
+                   with its boot banner (a useful control).
   mon [seconds] [CMD]  print timestamped RX lines; rides through a board power-cycle
                    (reopens the port if the serial node disappears); optional
                    one-shot CMD sent at start (e.g. `mon 30 j` = iotest SWJ sweep)
@@ -85,6 +89,20 @@ def main():
         line = " ".join(args[1:])
         os.write(fd, (line + "\r").encode())
         print(rd(fd, 2.0).decode(errors="replace"))
+    elif args[0] == "reset":
+        # Soft-reset (0x18 = CMD_RESET) diagnostic. Sends the realtime reset byte
+        # then captures RAW bytes (not line-buffered: the `make firmware_dbg`
+        # reset-trace markers are bare chars with no newline). The last mark before
+        # silence localizes the hang; a stream of 'F' = hard fault. Stock fw answers
+        # 0x18 with its boot banner (a useful control).
+        secs = float(args[1]) if len(args) > 1 else 5.0
+        os.write(fd, b"\x18")
+        print("sent 0x18 (soft reset); capturing raw for", secs, "s ...", flush=True)
+        end = time.time() + secs
+        while time.time() < end:
+            chunk = rd(fd, 0.2)
+            if chunk:
+                print(time.strftime("%H:%M:%S"), repr(chunk), flush=True)
     elif args[0] == "mon":
         secs = float(args[1]) if len(args) > 1 else 20
         if len(args) > 2:

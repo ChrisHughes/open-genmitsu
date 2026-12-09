@@ -329,14 +329,15 @@ FW_BUILD := build/firmware
 FW_LDS   := $(BANNER_LDS)
 
 GRBL_FW_OBJS := $(patsubst grbl/grbl/%.c,$(FW_BUILD)/%.o,$(addprefix grbl/grbl/,$(addsuffix .c,$(GRBL_CORE_PORTABLE) $(GRBL_CORE_GPIO_COMPAT))))
-SURFACE_FW_OBJS := $(FW_BUILD)/main_gd32.o $(FW_BUILD)/serial_gd32.o \
+SURFACE_FW_OBJS := $(FW_BUILD)/serial_gd32.o \
                    $(FW_BUILD)/stepper_gd32.o $(FW_BUILD)/spindle_gd32.o
 PORT_FW_OBJS := $(FW_BUILD)/startup_gd32f103.o $(FW_BUILD)/system_gd32f103.o \
                 $(FW_BUILD)/uart_gd32f103.o $(FW_BUILD)/gpio_gd32f103.o \
                 $(FW_BUILD)/cpu_map_gd32.o \
                 $(FW_BUILD)/spindle_hw_gd32.o $(FW_BUILD)/flash_gd32.o \
                 $(FW_BUILD)/board_init.o
-FW_OBJS := $(PORT_FW_OBJS) $(SURFACE_FW_OBJS) $(FW_BUILD)/eeprom_gd32.o \
+FW_OBJS := $(PORT_FW_OBJS) $(SURFACE_FW_OBJS) $(FW_BUILD)/main_gd32.o \
+           $(FW_BUILD)/eeprom_gd32.o \
            $(FW_BUILD)/board_defaults.o $(GRBL_FW_OBJS)
 
 # grbl core: grbl headers + cpu_map_gd32.h force-include (as the `size` probe).
@@ -401,6 +402,28 @@ $(FW_BUILD)/firmware.elf: $(FW_OBJS) $(FW_LDS)
 firmware: $(FW_BUILD)/firmware.elf
 	@echo "== open-genmitsu firmware (grbl 1.1h + GD32F103 port, @0x08006800) =="
 	@echo "  artifact: $(FW_BUILD)/firmware.bin  (drop on SD as firmware.bin)"
+
+# ---- Reset-trace diagnostic build (`make firmware_dbg`) ---------------------
+# Same as `firmware`, but main_gd32.c is compiled with -DDBG_RESET_TRACE: it
+# emits a one-byte marker at each reset re-init loop stage (polled TX, bypassing
+# the ring) + streams 'F' on a hard fault. Use it to localize a silent hang (e.g.
+# the Candle2 soft-reset dead-end). Release `firmware` is untouched (FW_DBG_FLAG
+# empty -> byte-identical object). Output lands in build/firmware_dbg/.
+FW_DBG_FLAG :=
+FWDBG_BUILD := build/firmware_dbg
+
+# Dedicated rule so the trace flag applies to main_gd32.o only. An explicit rule
+# overrides the SURFACE pattern rule; identical to it when FW_DBG_FLAG is empty.
+$(FW_BUILD)/main_gd32.o: hal/gd32f103/main_gd32.c $(GRBL_HDRS) $(HAL_HDRS) $(BOARD_HDRS)
+	@mkdir -p $(FW_BUILD)
+	$(CC_ARM) $(ARM_FLAGS) $(FW_DBG_FLAG) -c $< -o $@
+
+.PHONY: firmware_dbg
+firmware_dbg:
+	@echo "== reset-trace diagnostic firmware (DBG_RESET_TRACE) =="
+	@$(MAKE) --no-print-directory FW_BUILD=$(FWDBG_BUILD) FW_DBG_FLAG=-DDBG_RESET_TRACE $(FWDBG_BUILD)/firmware.elf
+	@echo "  artifact: $(FWDBG_BUILD)/firmware.bin  (drop on SD as firmware.bin)"
+	@echo "  boot trace: L E G S C M P R T b [banner]  |  on soft-reset: X L ... (last mark = hang site; F's = hard fault)"
 
 clean:
 	rm -rf build

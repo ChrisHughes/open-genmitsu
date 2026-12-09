@@ -26,6 +26,46 @@
 #include "board_defaults.h" /* board_seed_defaults_if_generic() — spec 08 §6 */
 #include "eeprom_gd32.h"   /* eeprom_gd32_init / eeprom_commit */
 
+/* ---- Reset-path diagnostic trace (ONLY with -DDBG_RESET_TRACE; `make firmware_dbg`) ----
+   The Candle2 soft-reset (0x18) dead-end: the board goes silent after mc_reset().
+   Every piece of the reset path looks safe in isolation, so we need runtime
+   evidence. This emits a one-byte marker at each stage of the reset re-init loop
+   via a POLLED write straight to USART1_DR — bypassing the TX ring buffer + TXE
+   ISR — so markers survive even if that path is the hang. It also installs a
+   strong HardFault_Handler that streams 'F' (the TXE wait paces it), making a
+   hard fault distinguishable from a silent busy-wait hang.
+
+   Marker legend (boot trace = "L E G S C M P R T b" then the banner):
+     L=loop top  E=eeprom_commit  G=gc_init  S=spindle_init  C=coolant_init
+     M=limits_init  P=probe_init  R=plan_reset  T=st_reset  b=pre-banner  X=main-loop returned
+   On 0x18: "...I? X L ..." — the LAST mark before silence is the hang site; 'F's = hard fault.
+
+   The release build (no -D) compiles all of this out; `make firmware` stays
+   byte-identical. USART1 is already up (serial_init ran at boot); the USART1_*
+   macros arrive via the cpu_map_gd32.h -> gd32f103.h force-include. */
+#ifdef DBG_RESET_TRACE
+static void dbg_mark(char c)
+{
+  uint32_t to = 400000UL;   /* bounded: a dead TXE must not itself hang us */
+  while ((USART1_SR & USART_SR_TXE) == 0) { if (--to == 0) { break; } }
+  USART1_DR = (uint32_t)c;
+}
+#define DBG_MARK(c) dbg_mark(c)
+
+/* Strong override of the startup's weak HardFault_Handler (same pattern as
+   stepper_gd32.c's TIM2/3_IRQHandler): stream 'F', then park. */
+void HardFault_Handler(void)
+{
+  for (;;) {
+    uint32_t to = 400000UL;
+    while ((USART1_SR & USART_SR_TXE) == 0) { if (--to == 0) { break; } }
+    USART1_DR = 'F';
+  }
+}
+#else
+#define DBG_MARK(c) ((void)0)
+#endif
+
 
 // Declare system global variable structure (as grbl main.c)
 system_t sys;
@@ -83,10 +123,12 @@ int main(void)
   // Grbl initialization loop upon power-up or a system abort. For the latter, all processes
   // will return to this loop to be cleanly re-initialized.
   for(;;) {
+    DBG_MARK('L');   /* trace: top of reset-loop iteration */
 
     // PORT ADDITION: flush any pending settings writes (catch-all for
     // settings_restore()'s raw put_char path; no-op when the mirror is clean).
     eeprom_commit();
+    DBG_MARK('E');   /* trace: eeprom_commit done */
 
     // Reset system variables.
     uint8_t prior_state = sys.state;
@@ -105,22 +147,31 @@ int main(void)
     // Reset Grbl primary systems.
     serial_reset_read_buffer(); // Clear serial read buffer
     gc_init(); // Set g-code parser to default state
+    DBG_MARK('G');   /* trace: gc_init done */
     spindle_init();
+    DBG_MARK('S');   /* trace: spindle_init done */
     coolant_init();
+    DBG_MARK('C');   /* trace: coolant_init done */
     limits_init();
+    DBG_MARK('M');   /* trace: limits_init done */
     probe_init();
+    DBG_MARK('P');   /* trace: probe_init done */
     plan_reset(); // Clear block buffer and planner variables
+    DBG_MARK('R');   /* trace: plan_reset done */
     st_reset(); // Clear stepper subsystem variables.
+    DBG_MARK('T');   /* trace: st_reset done */
 
     // Sync cleared gcode and planner positions to current system position.
     plan_sync_position();
     gc_sync_position();
+    DBG_MARK('b');   /* trace: about to report_init_message (banner appearing = ring TX works) */
 
     // Print welcome message. Indicates an initialization has occured at power-up or with a reset.
     report_init_message();
 
     // Start Grbl main loop. Processes program inputs and executes them.
     protocol_main_loop();
+    DBG_MARK('X');   /* trace: protocol_main_loop returned (abort / soft reset) */
 
   }
   return 0;   /* Never reached */
