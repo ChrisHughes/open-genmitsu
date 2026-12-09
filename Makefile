@@ -89,11 +89,20 @@ build/test_cpu_map: hal/gd32f103/cpu_map_gd32.h hal/gd32f103/gd32f103.h \
 	  -Ihal/gd32f103 -Ihal/board/3018_prover_v2 \
 	  -o $@ test/host/test_cpu_map.c
 
-test: build/test_air_assist build/test_gpio_pure build/test_cpu_map
+# GD32 native stepper engine timing math (M2(b)). Dependency-free header —
+# host-only, no grbl/AVR deps; the engine's hardware layer is bench-verified
+# separately in M2(b)/(c).
+build/test_stepper_gd32: hal/gd32f103/stepper_gd32.h test/host/test_stepper_gd32.c
+	@mkdir -p build
+	$(CC_HOST) -std=c11 -Wall -Wextra -Werror -O2 -g -Ihal/gd32f103 \
+	  -o $@ test/host/test_stepper_gd32.c
+
+test: build/test_air_assist build/test_gpio_pure build/test_cpu_map build/test_stepper_gd32
 	@echo "== running host unit tests =="
 	@./build/test_air_assist
 	@./build/test_gpio_pure
 	@./build/test_cpu_map
+	@./build/test_stepper_gd32
 
 # ---- ARM core size probe (compile-only; validates the lean budget) ----
 build/size/%.o: grbl/grbl/%.c $(GRBL_HDRS) $(HAL_HDRS)
