@@ -183,3 +183,16 @@ Also confirm: the depth-probe connector lands on PB3 (expected, per the 2026-12-
 Pin map stays as-is (PB3 = probe) until the LO trace lands. M2(b) is unaffected either way —
 the stepper engine does not touch the alarm path. If wired-OR is confirmed, the fault-policy
 feature is scoped into M3 (alarm reporting), not M2.
+
+## Owner ruling (2026-12-08) — dual-purpose PB3 working assumption
+Owner: **PB3 is a dual-purpose pin** — during a depth-probe command (G38.x) its signal is the
+probe trigger; outside probe mode the same signal indicates driver-alarm status. The two uses
+are mode-gated (mutually exclusive by firmware mode). grbl source check: the probe monitor is
+gated by `PROBE_ACTIVE` (`stepper.c:406` — `probe_state_monitor()` runs in the step ISR **only**
+during an active probe cycle), and `motion_control.c:273` pre-checks the probe pin before a G38
+cycle (probe-already-triggered ⇒ alarm). **Nuance:** G38.x *is* motion (steppers move during a
+probe cycle), so exclusivity comes from firmware mode-gating, not an idle stepper. **Consequence
+for the rebuild:** vanilla grbl ignores PB3 outside probe cycles, so the "alarm outside probing"
+behavior needs **our own board-gated PB3 poll** (small M3 feature, `board_config` knob). Status:
+working assumption accepted; the LO-continuity trace remains pending as confirmation. Bring-up
+test plan updated in `IMPLEMENTATION_PLAN.md`.
