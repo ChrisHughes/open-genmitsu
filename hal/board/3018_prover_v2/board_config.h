@@ -74,6 +74,19 @@
    rail is shared with the air-assist pump. */
 #define BOARD_SPINDLE_PWM_PORT 'A'
 #define BOARD_SPINDLE_PWM_PIN  8
+/* PWM output polarity (spec 05: vendor fw uses "PWM mode 2"). The driver's net
+   behaviour is high-duty-proportional-to-CCR with duty 0 = load OFF for EITHER
+   setting — this knob only selects which pin level is the load-OFF level:
+     0 = active-high (CC1P=0): duty 0 drives the pin LOW  (DEFAULT; matches the
+         driver's native PWM-mode-1 config + the usual active-high spindle/laser
+         enable).
+     1 = active-low  (CC1P=1): duty 0 drives the pin HIGH — for a board whose
+         spindle/laser enable is inverted.
+   BENCH-VERIFY (owner 2026-12-08: resolved by a real-hardware M3/M5 test, not a
+   scope). If the bench shows INVERTED power (S-min fast / S-max slow, or the
+   spindle runs on an OFF command), flip this to 1 — a one-line config change,
+   no code edit (spec 10 §4b "config, not guesses"). */
+#define BOARD_SPINDLE_PWM_INVERT 0
 /* Air-assist / direction-reverse relay — PA11. */
 #define BOARD_AIR_ASSIST_PORT 'A'
 #define BOARD_AIR_ASSIST_PIN  11

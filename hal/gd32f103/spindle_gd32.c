@@ -18,21 +18,20 @@
   ARR=999 -> fixed 1 kHz carrier, 1000 duty levels; CCR1 = duty. grbl's 8-bit PWM
   (0-255) is scaled to TIM1's 0-999 (a per-segment call, so the scale is cheap).
 
-  Polarity / mode: PWM mode 1, active-high (CC1P=0) — duty 0 drives the pin LOW
-  (spindle/laser cleanly OFF, fail-safe), duty up = more power. The vendor fw uses
-  "PWM mode 2" (spec 05); mode 1 + active-high is the electrically-equivalent net
-  behaviour (high duty proportional to CCR, off at 0) with a guaranteed-clean off
-  at duty 0. The exact OCxM/CCxP polarity is a BENCH-VERIFY item — an inverted
-  polarity would invert spindle/laser power — so it is isolated in spindle_init()
-  (flip TIM_CCER_CC1P / the OCxM field if the bench shows inverted power).
+  Polarity / mode: PWM mode 1; the output polarity (active-high default, CC1P=0)
+  is the BOARD_SPINDLE_PWM_INVERT board_config knob, applied in the hardware
+  layer (spindle_hw_gd32.c). Duty 0 drives the pin to the load-OFF level for
+  EITHER polarity (fail-safe). The vendor fw uses "PWM mode 2" (spec 05); mode 1
+  is the electrically-equivalent net behaviour (high duty proportional to CCR,
+  off at 0). Polarity is a BENCH-VERIFY item (owner 2026-12-08: resolved by a
+  real-hardware M3/M5 test, not a scope) — if the bench shows inverted power,
+  flip the knob to 1 (a one-line config change, no code edit).
 
   Part of open-genmitsu. GPLv3.
 */
 #include "grbl.h"             /* settings, sys, spindle_control.h, gcode.h, protocol.h */
 #include "spindle_gd32.h"     /* pure math + TIM1 geometry + PWM model constants */
-#include "gd32f103.h"         /* TIM1 registers, RCC */
-#include "gpio_gd32f103.h"    /* gpio_configure (AF_PP), gpio_clock_enable */
-#include "board_config.h"     /* BOARD_SPINDLE_PWM_PORT / _PIN */
+#include "spindle_hw_gd32.h"  /* TIM1/PA8 hardware layer (grbl-free; one init path) */
 
 /* Software-tracked spindle state (no direction pin to read). Mirrors grbl's
    derived state: PWM actively driving (pwm != OFF) + last direction. Written
@@ -43,28 +42,10 @@ static uint8_t spindle_running = 0;   /* 1 = PWM actively driving (pwm != OFF)  
 
 void spindle_init(void)
 {
-  /* TIM1 clock (APB2) + PA8 as TIM1_CH1 alternate-function push-pull. PA8 is
-     TIM1_CH1 by default — NO AFIO remap required (spike driver.h confirms). */
-  RCC_APB2ENR |= RCC_APB2ENR_TIM1EN;
-  gpio_clock_enable((gpio_port_t)BOARD_SPINDLE_PWM_PORT);
-  gpio_configure((gpio_port_t)BOARD_SPINDLE_PWM_PORT, BOARD_SPINDLE_PWM_PIN,
-                 GPIO_MODE_AF_PP);
-
-  /* Fixed 1 kHz carrier (vendor parity, spec 05): PSC=71 -> 1 MHz tick,
-     ARR=999 -> 1 kHz. RPM affects duty, not the carrier. */
-  TIM1_PSC = SPINDLE_TIM_PSC;
-  TIM1_ARR = SPINDLE_TIM_ARR;
-  TIM1_CNT = 0;
-  /* CH1: PWM mode 1 + output preload (duty latches at the period boundary ->
-     glitch-free per-segment updates). Active-high (CC1P=0). */
-  TIM1_CCMR1 = TIM_CCMR1_OC1M_PWM1 | TIM_CCMR1_OC1PE;
-  TIM1_CCER  = TIM_CCER_CC1E;
-  /* ADVANCED timer: the main output enable is REQUIRED for CH1 to reach PA8. */
-  TIM1_BDTR  = TIM_BDTR_MOE;
-  /* Start at zero duty, load prescaler + preloaded CCR1 (UG), then run. */
-  TIM1_CCR1  = 0;
-  TIM1_EGR   = TIM_EGR_UG;
-  TIM1_CR1  |= TIM_CR1_CEN;
+  /* TIM1 CH1 PWM bring-up (clock, 1 kHz carrier, spindle-pin AF, MOE, duty 0)
+     lives in the grbl-free hardware layer so the bench image + this driver share
+     ONE init path. Leaves the spindle OFF (duty 0). */
+  spindle_gd32_hw_init();
 
   spindle_dir_ccw = 0;
   spindle_running = 0;
@@ -77,11 +58,11 @@ uint8_t spindle_get_state(void)
   return spindle_dir_ccw ? SPINDLE_STATE_CCW : SPINDLE_STATE_CW;
 }
 
-/* Disables the spindle output (0% duty -> pin LOW, active-high) and clears the
-   running flag. Called by spindle_init/spindle_set_state/mc_reset + the ISR. */
+/* Disables the spindle output (0% duty -> pin at the load-OFF level) and clears
+   the running flag. Called by spindle_init/spindle_set_state/mc_reset + the ISR. */
 void spindle_stop(void)
 {
-  TIM1_CCR1 = 0;
+  spindle_gd32_set_duty(0);
   spindle_running = 0;
 }
 
@@ -89,7 +70,7 @@ void spindle_stop(void)
    (0-999). Called by spindle_set_state() and the stepper ISR — kept small. */
 void spindle_set_speed(uint8_t pwm_value)
 {
-  TIM1_CCR1 = spindle_gd32_duty_from_pwm(pwm_value);
+  spindle_gd32_set_duty(spindle_gd32_duty_from_pwm(pwm_value));
   spindle_running = (pwm_value != SPINDLE_PWM_OFF_VALUE);
 }
 

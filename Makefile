@@ -64,7 +64,7 @@ HAL_HDRS   := $(wildcard hal/gd32f103/*.h) \
 BOARD_HDRS := $(wildcard hal/board/*/*.h)
 GRBL_HDRS  := $(wildcard grbl/grbl/*.h)
 
-.PHONY: all test size stepper spindle banner iotest firmware clean
+.PHONY: all test size stepper spindle banner iotest spindletest firmware clean
 all: test
 
 # ---- host unit tests (mocked HAL) ----
@@ -142,18 +142,28 @@ stepper: build/size/stepper_gd32.o
 	@echo "  compile-only; links with the port surface + native spindle (A19) in M2(c)."
 
 # ---- Native spindle driver compile probe (M2(c), ledger A19) ----
-# Compiles hal/gd32f103/spindle_gd32.c for Cortex-M3 (grbl headers + the
-# cpu_map_gd32.h force-include) to validate the native spindle port against the
-# real toolchain. COMPILE-ONLY: spindle_init is called by main (M2(c)); the grbl
-# spindle_control.h API it implements links with the stepper + port surface.
+# Compiles the native spindle port against the real toolchain. spindle_gd32.c is
+# the grbl-facing driver (grbl headers + the cpu_map_gd32.h force-include);
+# spindle_hw_gd32.c is the grbl-free TIM1/PA8 hardware layer (compiled with the
+# port-layer flags — no grbl — it links into BOTH the bench image and firmware).
+# COMPILE-ONLY: spindle_init is called by main (M2(c)); the grbl spindle_control.h
+# API it implements links with the stepper + port surface.
 build/size/spindle_gd32.o: hal/gd32f103/spindle_gd32.c $(GRBL_HDRS) $(HAL_HDRS) $(BOARD_HDRS)
 	@mkdir -p build/size
 	$(CC_ARM) $(ARM_FLAGS) -c $< -o $@
 
-spindle: build/size/spindle_gd32.o
+# grbl-free hardware layer: port-layer flags only (no grbl force-include).
+SPINDLE_HW_FLAGS := -mcpu=cortex-m3 -mthumb -Os -std=gnu11 -g \
+                    -Ihal/gd32f103 -I$(BOARD_DIR)
+build/size/spindle_hw_gd32.o: hal/gd32f103/spindle_hw_gd32.c $(HAL_HDRS) $(BOARD_HDRS)
+	@mkdir -p build/size
+	$(CC_ARM) $(SPINDLE_HW_FLAGS) -c $< -o $@
+
+spindle: build/size/spindle_gd32.o build/size/spindle_hw_gd32.o
 	@echo "== native spindle driver (M2(c)/A19) compiled for Cortex-M3 (-Os) =="
-	@$(SZ_ARM) build/size/spindle_gd32.o
+	@$(SZ_ARM) build/size/spindle_gd32.o build/size/spindle_hw_gd32.o
 	@echo "  compile-only; spindle_init is wired by main in M2(c)."
+	@echo "  spindle_hw_gd32.o = grbl-free TIM1/PA8 layer (shared with spindletest)."
 
 # ---- banner test firmware (minimal boot+UART; proves the SD flash chain) ----
 BANNER_LDS   := hal/gd32f103/gd32f103_app.ld
@@ -202,6 +212,37 @@ iotest: $(IOTEST_BUILD)/firmware.elf
 	@echo "== IO test firmware (M1) =="
 	@echo "  artifact: $(IOTEST_BUILD)/firmware.bin  (drop on SD as firmware.bin)"
 	@sz=$$(stat -f%z $(IOTEST_BUILD)/firmware.bin 2>/dev/null || echo 0); \
+	echo "  size: $$sz B / $(SLOT_BYTES) B slot"; \
+	if [ "$$sz" -le "$(SLOT_BYTES)" ]; then echo "  FITS app slot"; else echo "  OVER BUDGET"; fi
+
+# ---- Spindle/laser PWM bench test firmware (M2(c): TIM1 hardware validation) ----
+# Minimal bootable image: safe pin bring-up + the REAL spindle hardware init
+# (spindle_gd32_hw_init) + serial duty control. No grbl, no motion. Validates the
+# 1 kHz carrier / MOE / polarity on the bench (owner 2026-12-08: real-hardware
+# test, not a scope). Drop build/spindletest/firmware.bin on the SD as firmware.bin.
+SPINDLETEST_BUILD  := build/spindletest
+SPINDLETEST_FLAGS  := -mcpu=cortex-m3 -mthumb -Os -std=gnu11 -g \
+                      -Ihal/gd32f103 -I$(BOARD_DIR)
+SPINDLETEST_SRCS   := hal/gd32f103/startup_gd32f103.s \
+                     hal/gd32f103/system_gd32f103.c \
+                     hal/gd32f103/uart_gd32f103.c \
+                     hal/gd32f103/gpio_gd32f103.c \
+                     hal/gd32f103/spindle_hw_gd32.c \
+                     hal/board/3018_prover_v2/board_init.c \
+                     test/spindletest_main.c
+
+$(SPINDLETEST_BUILD)/firmware.elf: $(SPINDLETEST_SRCS) $(BANNER_LDS) $(HAL_HDRS) $(BOARD_HDRS)
+	@mkdir -p $(SPINDLETEST_BUILD)
+	$(CC_ARM) $(SPINDLETEST_FLAGS) -T$(BANNER_LDS) $(SPINDLETEST_SRCS) \
+	  --specs=nano.specs -Wl,--gc-sections -Wl,-Map,$(SPINDLETEST_BUILD)/firmware.map \
+	  -Wl,--print-memory-usage -o $@
+	$(OBJCOPY_ARM) -O binary $@ $(SPINDLETEST_BUILD)/firmware.bin
+	$(SZ_ARM) $@
+
+spindletest: $(SPINDLETEST_BUILD)/firmware.elf
+	@echo "== spindle/laser PWM bench test firmware (M2(c)) =="
+	@echo "  artifact: $(SPINDLETEST_BUILD)/firmware.bin  (drop on SD as firmware.bin)"
+	@sz=$$(stat -f%z $(SPINDLETEST_BUILD)/firmware.bin 2>/dev/null || echo 0); \
 	echo "  size: $$sz B / $(SLOT_BYTES) B slot"; \
 	if [ "$$sz" -le "$(SLOT_BYTES)" ]; then echo "  FITS app slot"; else echo "  OVER BUDGET"; fi
 
