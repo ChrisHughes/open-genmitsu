@@ -32,8 +32,16 @@
     .word 0                       /* reserved */
     .word PendSV_Handler
     .word SysTick_Handler
-    /* Peripheral IRQs — all default (banner test uses none). */
-    .rept 42
+    /* Peripheral IRQs. IRQ28 (TIM2, vector index 44) = stepper step-rate ISR and
+       IRQ29 (TIM3, vector index 45) = step-pulse-reset ISR are wired to the
+       native stepper engine (stepper_gd32.c) via the weak aliases below; every
+       other IRQ defaults (banner/iotest link no stepper and use none). */
+    .rept 28
+    .word Default_Handler
+    .endr
+    .word TIM2_IRQHandler    /* IRQ28 = vector index 44: step-rate ISR   */
+    .word TIM3_IRQHandler    /* IRQ29 = vector index 45: pulse-reset ISR */
+    .rept 12
     .word Default_Handler
     .endr
 
@@ -58,6 +66,13 @@
     .thumb_set PendSV_Handler, Default_Handler
     .weak SysTick_Handler
     .thumb_set SysTick_Handler, Default_Handler
+    /* Stepper engine ISRs (M2(b)). Weak so banner/iotest (which do not link
+       stepper_gd32.c) still resolve to Default_Handler; the firmware build's
+       strong TIM2_IRQHandler/TIM3_IRQHandler in stepper_gd32.c override these. */
+    .weak TIM2_IRQHandler
+    .thumb_set TIM2_IRQHandler, Default_Handler
+    .weak TIM3_IRQHandler
+    .thumb_set TIM3_IRQHandler, Default_Handler
 
 /* ---- Reset handler ---- */
     .thumb_func

@@ -64,6 +64,15 @@ void board_init_io(void)
   out_low(port_of(BOARD_Z_STEP_PORT), BOARD_Z_STEP_PIN);
   out_low(port_of(BOARD_Z_DIR_PORT),  BOARD_Z_DIR_PIN);
 
+  /* --- Stepper driver enable (opto-isolator rail): PA15. Held in the DISABLED
+         state for the default $4=0 (grbl's enable level = $4; disabled = the
+         opposite, dirty-agent Q11). board_init owns the DIRECTION; grbl's
+         st_wake_up()/st_go_idle() drive the runtime level (respecting $4 + the
+         $1 idle lock). PA15 = JTDI, released above by gpio_release_debug_pins().
+         Level set BEFORE the mode switch (glitch-free, same as out_low). --- */
+  gpio_set(port_of(BOARD_STEP_ENABLE_PORT), BOARD_STEP_ENABLE_PIN);
+  gpio_configure(port_of(BOARD_STEP_ENABLE_PORT), BOARD_STEP_ENABLE_PIN, GPIO_MODE_OUTPUT_PP);
+
   /* --- Spindle/laser PWM: PA8 provisional plain output LOW until TIM1 lands. --- */
   out_low(port_of(BOARD_SPINDLE_PWM_PORT), BOARD_SPINDLE_PWM_PIN);
 }

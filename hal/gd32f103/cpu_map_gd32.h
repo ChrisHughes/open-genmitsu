@@ -74,15 +74,29 @@ extern volatile uint32_t og_compat_pcint_shadow; /* absorbs PCICR / PCMSK writes
 #define DIRECTION_DDR        og_compat_ddr_shadow
 #define STEPPERS_DISABLE_DDR og_compat_ddr_shadow
 /* Select the step PORT register from board_config (grbl's AVR model assumes one
-   port per group; this board family keeps all steps on one port). */
+   port per group; this board family keeps all steps on one port).
+
+   ATOMIC SET/CLEAR (M2(b), ledger A18): alongside each ODR view we expose the
+   port's GD32 BOP (write-1-to-SET) / BC (write-1-to-CLEAR) registers. The
+   native stepper engine (stepper_gd32.c) drives step/dir/enable through these —
+   a single atomic write per group, NO read-modify-write — so a step pulse can
+   never be lost to a preempted ODR RMW, and the stepper can never clobber the
+   PA11 air-assist relay (same GPIOA) or vice-versa. (grbl's own PORTx RMW for
+   coolant/limits/probe is a separate M2(c) reconciliation.) */
 #if   (BOARD_X_STEP_PORT != BOARD_Y_STEP_PORT) || (BOARD_Y_STEP_PORT != BOARD_Z_STEP_PORT)
   #error "board_config: X/Y/Z step pins must share one port (grbl STEP model)"
 #elif BOARD_X_STEP_PORT == 'A'
   #define STEP_PORT GPIOA_ODR
+  #define STEP_BOP  GPIOA_BOP
+  #define STEP_BC   GPIOA_BC
 #elif BOARD_X_STEP_PORT == 'B'
   #define STEP_PORT GPIOB_ODR
+  #define STEP_BOP  GPIOB_BOP
+  #define STEP_BC   GPIOB_BC
 #elif BOARD_X_STEP_PORT == 'C'
   #define STEP_PORT GPIOC_ODR
+  #define STEP_BOP  GPIOC_BOP
+  #define STEP_BC   GPIOC_BC
 #else
   #error "board_config: unsupported step port (must be 'A'/'B'/'C')"
 #endif
@@ -91,23 +105,43 @@ extern volatile uint32_t og_compat_pcint_shadow; /* absorbs PCICR / PCMSK writes
   #error "board_config: X/Y/Z direction pins must share one port (grbl DIR model)"
 #elif BOARD_X_DIR_PORT == 'A'
   #define DIRECTION_PORT GPIOA_ODR
+  #define DIRECTION_BOP  GPIOA_BOP
+  #define DIRECTION_BC   GPIOA_BC
 #elif BOARD_X_DIR_PORT == 'B'
   #define DIRECTION_PORT GPIOB_ODR
+  #define DIRECTION_BOP  GPIOB_BOP
+  #define DIRECTION_BC   GPIOB_BC
 #elif BOARD_X_DIR_PORT == 'C'
   #define DIRECTION_PORT GPIOC_ODR
+  #define DIRECTION_BOP  GPIOC_BOP
+  #define DIRECTION_BC   GPIOC_BC
 #else
   #error "board_config: unsupported direction port (must be 'A'/'B'/'C')"
 #endif
 
 #if   BOARD_STEP_ENABLE_PORT == 'A'
   #define STEPPERS_DISABLE_PORT GPIOA_ODR
+  #define STEPPERS_DISABLE_BOP  GPIOA_BOP
+  #define STEPPERS_DISABLE_BC   GPIOA_BC
 #elif BOARD_STEP_ENABLE_PORT == 'B'
   #define STEPPERS_DISABLE_PORT GPIOB_ODR
+  #define STEPPERS_DISABLE_BOP  GPIOB_BOP
+  #define STEPPERS_DISABLE_BC   GPIOB_BC
 #elif BOARD_STEP_ENABLE_PORT == 'C'
   #define STEPPERS_DISABLE_PORT GPIOC_ODR
+  #define STEPPERS_DISABLE_BOP  GPIOC_BOP
+  #define STEPPERS_DISABLE_BC   GPIOC_BC
 #else
   #error "board_config: unsupported stepper-enable port"
 #endif
+
+/* ---- Variable-spindle PWM constants (VARIABLE_SPINDLE is ON; config.h). The
+   AVR cpu_map.h defined these (SPINDLE_PWM_OFF_VALUE = 0); since we suppress
+   that header, the compat layer provides them. The stepper engine only needs the
+   OFF value (written on segment load / rate-adjusted motion end); the native
+   spindle driver (ledger A19, M2(c)) owns the real TIM1 duty mapping and will
+   define MAX/MIN/RANGE alongside it. ---- */
+#define SPINDLE_PWM_OFF_VALUE     0
 
 /* ---- Homing / hard-limit inputs (board: PB6/7/8, GPIOB). grbl requires all
    limit pins on one port. $5 (BITFLAG_INVERT_LIMIT_PINS) is applied by grbl.

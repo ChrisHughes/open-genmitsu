@@ -64,7 +64,7 @@ HAL_HDRS   := $(wildcard hal/gd32f103/*.h) \
 BOARD_HDRS := $(wildcard hal/board/*/*.h)
 GRBL_HDRS  := $(wildcard grbl/grbl/*.h)
 
-.PHONY: all test size banner iotest firmware clean
+.PHONY: all test size stepper banner iotest firmware clean
 all: test
 
 # ---- host unit tests (mocked HAL) ----
@@ -116,6 +116,21 @@ size: $(GRBL_CORE_OBJS)
 	@echo "  spindle_control REPLACED natively (A19); port surface (main/serial/"
 	@echo "  stepper/eeprom) replaced in M2(b/c)."
 	@echo "  app-slot budget: $(SLOT_BYTES) B  (core only; + port layer + features)"
+
+# ---- Native stepper engine compile probe (M2(b)) ----
+# Compiles hal/gd32f103/stepper_gd32.c for Cortex-M3 (grbl headers + the
+# cpu_map_gd32.h force-include) to validate the motion-critical port against the
+# real toolchain. COMPILE-ONLY: the symbols it references that live outside this
+# TU (spindle_set_speed / spindle_compute_pwm_value [native spindle, A19], delay_ms,
+# planner/system/settings globals) link in M2(c) with the full port surface.
+build/size/stepper_gd32.o: hal/gd32f103/stepper_gd32.c $(GRBL_HDRS) $(HAL_HDRS) $(BOARD_HDRS)
+	@mkdir -p build/size
+	$(CC_ARM) $(ARM_FLAGS) -c $< -o $@
+
+stepper: build/size/stepper_gd32.o
+	@echo "== native stepper engine (M2(b)) compiled for Cortex-M3 (-Os) =="
+	@$(SZ_ARM) build/size/stepper_gd32.o
+	@echo "  compile-only; links with the port surface + native spindle (A19) in M2(c)."
 
 # ---- banner test firmware (minimal boot+UART; proves the SD flash chain) ----
 BANNER_LDS   := hal/gd32f103/gd32f103_app.ld

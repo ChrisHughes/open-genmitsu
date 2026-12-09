@@ -209,6 +209,21 @@
 #define TIM3_IRQn             29
 #define TIM4_IRQn             30
 
+/* NVIC (Cortex-M3 system-control space) — interrupt enable / pending / priority.
+   ISER/ICER/ISPR/ICPR are 32-bit banks; IRQ n (< 32) lives in bank 0. IPR is
+   byte-addressed (one byte per IRQ). GD32F103 implements 4 priority bits, so a
+   preemption priority `p` is written as (p << 4) into the IRQ's IPR byte. Used
+   by the stepper engine (M2(b)): TIM3 (pulse-reset) is given a HIGHER priority
+   (numerically lower) than TIM2 (step-rate) so the step pulse always terminates
+   on time even while the step ISR is mid-Bresenham. SysTick is polling-only
+   (system_gd32f103.c), so it never competes with the stepper IRQs. */
+#define NVIC_BASE             0xE000E100UL
+#define NVIC_ISER0            (*(volatile uint32_t *)(NVIC_BASE + 0x000UL))
+#define NVIC_ICER0            (*(volatile uint32_t *)(NVIC_BASE + 0x080UL))
+#define NVIC_ISPR0            (*(volatile uint32_t *)(NVIC_BASE + 0x100UL))
+#define NVIC_ICPR0            (*(volatile uint32_t *)(NVIC_BASE + 0x280UL))
+#define NVIC_IPR(n)           (*(volatile uint8_t *)(0xE000E400UL + (n)))
+
 /* ---- USART1 (APB2) ---- */
 #define USART1_BASE          0x40013800UL
 #define USART1_SR            (*(volatile uint32_t *)(USART1_BASE + 0x00UL))
