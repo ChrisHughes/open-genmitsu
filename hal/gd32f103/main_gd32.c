@@ -1,0 +1,127 @@
+/*
+  main_gd32.c — open-genmitsu port main for GD32F103 (M2(c), task_0006).
+
+  Structure mirrors grbl's unmodified main.c (globals, init order, reset loop,
+  protocol_main_loop) so grbl 1.1h behavior is preserved. Port additions, all
+  on the port surface (grbl/ stays NO-EDIT):
+
+    1. board_init_io()   — 3018-ProVer-V2 pin bring-up FIRST (safe idle levels
+                           before any engine touches a pin).
+    2. eeprom_gd32_init() — load the flash settings page @0x0801E000 into the
+                           RAM mirror BEFORE settings_init() reads it. An
+                           erased/corrupt page self-heals: read_global_settings()
+                           restores defaults (and writes them back via the
+                           block-write auto-commit).
+    3. eeprom_commit() at the top of each reset-loop iteration — catch-all
+                           flush for settings_restore()'s raw put_char writes
+                           (all other write paths auto-commit inside
+                           memcpy_to_eeprom_with_checksum). No-op when clean.
+
+  Copyright (c) 2011-2016 Sungeun K. Jeon for Gnea Research LLC (grbl main.c
+  structure). Port (c) open-genmitsu contributors. GPLv3.
+*/
+#include "grbl.h"
+
+#include "board_init.h"    /* board_init_io() — 3018-ProVer-V2 pin bring-up */
+#include "board_defaults.h" /* board_seed_defaults_if_generic() — spec 08 §6 */
+#include "eeprom_gd32.h"   /* eeprom_gd32_init / eeprom_commit */
+
+
+// Declare system global variable structure (as grbl main.c)
+system_t sys;
+int32_t sys_position[N_AXIS];      // Real-time machine (aka home) position vector in steps.
+int32_t sys_probe_position[N_AXIS]; // Last probe position in machine coordinates and steps.
+volatile uint8_t sys_probe_state;   // Probing state value.  Used to coordinate the probing cycle with stepper ISR.
+volatile uint8_t sys_rt_exec_state;   // Global realtime executor bitflag variable for state management. See EXEC bitmasks.
+volatile uint8_t sys_rt_exec_alarm;   // Global realtime executor bitflag variable for setting various alarms.
+volatile uint8_t sys_rt_exec_motion_override; // Global realtime executor bitflag variable for state management. See EXEC bitmasks.
+volatile uint8_t sys_rt_exec_accessory_override; // Global realtime executor bitflag variable for state management. See EXEC bitmasks.
+#ifdef DEBUG
+  volatile uint8_t sys_rt_exec_debug;
+#endif
+
+
+int main(void)
+{
+  // --- Port bring-up (before grbl's own init sequence) ---
+  board_init_io();     // Pins to safe idle levels; frees JTAG/SWD-owned GPIO.
+  eeprom_gd32_init();  // Settings page flash -> RAM mirror (must precede settings_init).
+
+  // Initialize system upon power-up. (Order as grbl main.c.)
+  serial_init();   // Setup serial baud rate and interrupts
+  settings_init(); // Load Grbl settings from EEPROM
+  // PORT ADDITION: seed the board machine defaults (spec 08 §6) when the
+  // loaded settings are still grbl's raw GENERIC defaults (first boot or
+  // $RST=*). No-op when user-saved settings exist. Must precede the
+  // HOMING_INIT_LOCK check below (reads settings.flags).
+  board_seed_defaults_if_generic();
+  stepper_init();  // Configure stepper pins and interrupt timers
+  system_init();   // Configure pinout pins and pin-change interrupt
+
+  memset(sys_position,0,sizeof(sys_position)); // Clear machine position.
+  sei(); // Enable interrupts
+
+  // Initialize system state.
+  #ifdef FORCE_INITIALIZATION_ALARM
+    // Force Grbl into an ALARM state upon a power-cycle or hard reset.
+    sys.state = STATE_ALARM;
+  #else
+    sys.state = STATE_IDLE;
+  #endif
+  
+  // Check for power-up and set system alarm if homing is enabled to force homing cycle
+  // by setting Grbl's alarm state. Alarm locks out all g-code commands, including the
+  // startup scripts, but allows access to settings and internal commands. Only a homing
+  // cycle '$H' or kill alarm locks '$X' will disable the alarm.
+  // NOTE: The startup script will run after successful completion of the homing cycle, but
+  // not after disabling the alarm locks. Prevents motion startup blocks from crashing into
+  // things uncontrollably. Very bad.
+  #ifdef HOMING_INIT_LOCK
+    if (bit_istrue(settings.flags,BITFLAG_HOMING_ENABLE)) { sys.state = STATE_ALARM; }
+  #endif
+
+  // Grbl initialization loop upon power-up or a system abort. For the latter, all processes
+  // will return to this loop to be cleanly re-initialized.
+  for(;;) {
+
+    // PORT ADDITION: flush any pending settings writes (catch-all for
+    // settings_restore()'s raw put_char path; no-op when the mirror is clean).
+    eeprom_commit();
+
+    // Reset system variables.
+    uint8_t prior_state = sys.state;
+    memset(&sys, 0, sizeof(system_t)); // Clear system struct variable.
+    sys.state = prior_state;
+    sys.f_override = DEFAULT_FEED_OVERRIDE;  // Set to 100%
+    sys.r_override = DEFAULT_RAPID_OVERRIDE; // Set to 100%
+    sys.spindle_speed_ovr = DEFAULT_SPINDLE_SPEED_OVERRIDE; // Set to 100%
+    memset(sys_probe_position,0,sizeof(sys_probe_position)); // Clear probe position.
+    sys_probe_state = 0;
+    sys_rt_exec_state = 0;
+    sys_rt_exec_alarm = 0;
+    sys_rt_exec_motion_override = 0;
+    sys_rt_exec_accessory_override = 0;
+
+    // Reset Grbl primary systems.
+    serial_reset_read_buffer(); // Clear serial read buffer
+    gc_init(); // Set g-code parser to default state
+    spindle_init();
+    coolant_init();
+    limits_init();
+    probe_init();
+    plan_reset(); // Clear block buffer and planner variables
+    st_reset(); // Clear stepper subsystem variables.
+
+    // Sync cleared gcode and planner positions to current system position.
+    plan_sync_position();
+    gc_sync_position();
+
+    // Print welcome message. Indicates an initialization has occured at power-up or with a reset.
+    report_init_message();
+
+    // Start Grbl main loop. Processes program inputs and executes them.
+    protocol_main_loop();
+
+  }
+  return 0;   /* Never reached */
+}

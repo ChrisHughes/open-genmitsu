@@ -3,8 +3,19 @@
 
   Implements grbl's eeprom.h byte API so grbl's UNMODIFIED settings.c persists
   $$ / startup lines / coord data / build info verbatim (spec 08 §4, D-2). The
-  two memcpy_*_with_checksum functions are copied VERBATIM from grbl eeprom.c so
-  the checksum algorithm matches bit-for-bit.
+  two memcpy_*_with_checksum functions are copied VERBATIM from grbl eeprom.c
+  so the checksum algorithm matches bit-for-bit — with ONE documented port
+  addition: the block-write ends in eeprom_commit() (flash needs an explicit
+  flush; AVR EEPROM writes were immediate on the vendor hardware).
+
+  COMMIT POLICY: every grbl settings write path ends in a block write
+  (settings_store_startup_line/build_info/coord_data/write_global_settings —
+  all IDLE-only, and FORCE_BUFFER_SYNC_DURING_EEPROM_WRITE is enabled in
+  config.h), so the flush at the end of memcpy_to_eeprom_with_checksum makes
+  all of them persistent immediately. The only raw-put_char writes are the
+  small zeroing pairs in settings_restore(); main_gd32.c's loop-top commit is
+  the catch-all for those (residual power-loss window: documented in
+  docs/IMPLEMENTATION_PLAN.md).
 
   Flash cannot take arbitrary byte writes (erase-before-write), so this is a
   page-buffered EEPROM: a 1 KB RAM mirror takes the byte writes, and
@@ -48,7 +59,7 @@ void eeprom_put_char(unsigned int addr, unsigned char new_value)
   eeprom_dirty = 1;
 }
 
-/* ---- grbl eeprom.c memcpy_*_with_checksum, VERBATIM ---- */
+/* ---- grbl eeprom.c memcpy_*_with_checksum, VERBATIM (see header note) ---- */
 
 void memcpy_to_eeprom_with_checksum(unsigned int destination, char *source, unsigned int size) {
   unsigned char checksum = 0;
@@ -58,6 +69,11 @@ void memcpy_to_eeprom_with_checksum(unsigned int destination, char *source, unsi
     eeprom_put_char(destination++, *(source++)); 
   }
   eeprom_put_char(destination, checksum);
+  /* PORT ADDITION (not in grbl): flush the mirror to flash. grbl's AVR EEPROM
+     wrote through immediately; GD32 flash needs the explicit page-commit. The
+     checksum algorithm above is untouched. All callers are IDLE-only block
+     writes (buffer-synced), so the erase stall never fights motion. */
+  eeprom_commit();
 }
 
 int memcpy_from_eeprom_with_checksum(char *destination, unsigned int source, unsigned int size) {

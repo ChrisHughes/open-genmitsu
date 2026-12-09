@@ -109,6 +109,17 @@ int main(void) {
   eeprom_put_char(2000, 0x55);
   CHECK(eeprom_get_char(2000) == 0xFF, "out-of-range write ignored");
 
+  /* 9: block writes auto-commit (PORT ADDITION): the flash already holds the
+     data when memcpy_to_eeprom_with_checksum returns — grbl settings writes
+     (all of which end in a block write) are persistent without an explicit
+     eeprom_commit(). */
+  reset_flash();
+  eeprom_gd32_init();
+  memcpy_to_eeprom_with_checksum(500, src, 16);
+  CHECK(g_erase_calls == 1, "block write erased once");
+  CHECK(memcmp(&g_flash_model[500], src, 16) == 0, "block write landed in flash");
+  CHECK(g_flash_model[516] != 0xFF, "block checksum landed in flash");
+
   printf("eeprom_gd32: %d checks, %d failed\n", g_checks, g_failed);
   return g_failed ? 1 : 0;
 }

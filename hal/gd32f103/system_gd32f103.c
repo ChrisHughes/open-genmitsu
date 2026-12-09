@@ -68,11 +68,22 @@ void SystemInit(void)
   SysTick_CTRL = SYSTICK_CTRL_CLKSOURCE | SYSTICK_CTRL_ENABLE;
 }
 
-/* Busy-wait delay in milliseconds (SysTick COUNTFLAG polling). */
-void delay_ms(uint32_t ms)
+/* Busy-wait delay primitive (SysTick COUNTFLAG polling). Named og_systick_*
+   because grbl's nuts_bolts.c owns the delay_ms/delay_us/delay_sec API (its
+   delay_ms -> _delay_ms shim -> THIS primitive; no recursion). */
+void og_systick_delay_ms(uint32_t ms)
 {
   while (ms--) {
     while ((SysTick_CTRL & SYSTICK_CTRL_COUNTFLAG) == 0) { }
     /* Reading SysTick_CTRL above clears COUNTFLAG on the way out. */
   }
+}
+
+/* Weak: the firmware link also pulls grbl's strong nuts_bolts delay_ms (same
+   timing: it loops _delay_ms(1) -> og_systick_delay_ms), which then wins and
+   this wrapper is dropped; the banner/iotest images have no nuts_bolts.o, so
+   they keep using it. */
+__attribute__((weak)) void delay_ms(uint32_t ms)
+{
+  og_systick_delay_ms(ms);
 }

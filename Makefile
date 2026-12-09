@@ -126,7 +126,20 @@ build/test_eeprom_gd32: hal/gd32f103/eeprom_gd32.c hal/gd32f103/eeprom_gd32.h ha
 	@mkdir -p build
 	$(CC_HOST) -std=c11 -Wall -Wextra -O2 -g -Ihal/gd32f103 -Igrbl/grbl -o $@ test/host/test_eeprom_gd32.c hal/gd32f103/eeprom_gd32.c
 
-test: build/test_air_assist build/test_gpio_pure build/test_cpu_map build/test_stepper_gd32 build/test_spindle_gd32 build/test_serial_gd32 build/test_eeprom_gd32
+# 3018-ProVer-V2 machine default block (M2(c), spec 08 §5/§6). Compiles the
+# REAL board_defaults.c against stubbed grbl settings globals (settings,
+# GENERIC defaults, write_global_settings counter); verifies generic-detect,
+# seed correctness, idempotence, user-tweak immunity, $RST=* re-seed.
+build/test_board_defaults: hal/board/3018_prover_v2/board_defaults.c \
+                           hal/board/3018_prover_v2/board_defaults.h \
+                           test/host/test_board_defaults.c
+	@mkdir -p build
+	$(CC_HOST) -std=gnu11 -Wall -Wextra -O2 -g \
+	  -Ihal/gd32f103/avr_compat -Ihal/gd32f103 -Ihal/board/3018_prover_v2 -Igrbl/grbl \
+	  -include hal/gd32f103/cpu_map_gd32.h \
+	  -o $@ test/host/test_board_defaults.c hal/board/3018_prover_v2/board_defaults.c
+
+test: build/test_air_assist build/test_gpio_pure build/test_cpu_map build/test_stepper_gd32 build/test_spindle_gd32 build/test_serial_gd32 build/test_eeprom_gd32 build/test_board_defaults
 	@echo "== running host unit tests =="
 	@./build/test_air_assist
 	@./build/test_gpio_pure
@@ -135,6 +148,7 @@ test: build/test_air_assist build/test_gpio_pure build/test_cpu_map build/test_s
 	@./build/test_spindle_gd32
 	@./build/test_serial_gd32
 	@./build/test_eeprom_gd32
+	@./build/test_board_defaults
 
 # ---- ARM core size probe (compile-only; validates the lean budget) ----
 build/size/%.o: grbl/grbl/%.c $(GRBL_HDRS) $(HAL_HDRS)
@@ -303,10 +317,90 @@ spindletest: $(SPINDLETEST_BUILD)/firmware.elf
 	echo "  size: $$sz B / $(SLOT_BYTES) B slot"; \
 	if [ "$$sz" -le "$(SLOT_BYTES)" ]; then echo "  FITS app slot"; else echo "  OVER BUDGET"; fi
 
-firmware:
-	@echo "firmware: TODO — requires the GD32 port layer (hal/gd32f103 startup/"
-	@echo "  clock/gpio/uart/tim/flash + drivers + features wiring). See docs/spec/10."
-	@exit 1
+# ---- Full firmware (M2(c) integration: grbl core + GD32 port surface) ----
+# Links @0x08006800 (app slot behind the vendor bootloader; gd32f103_app.ld).
+# Three flag groups, matching the per-file compile probes above:
+#   - grbl core (GRBL_CORE_*): ARM_FLAGS (grbl headers + cpu_map_gd32.h force-include)
+#   - port surface (main/serial/stepper/spindle + eeprom): ARM_FLAGS / EEPROM_FLAGS
+#   - port layer (boot/clk/uart/gpio/board/spindle_hw/flash): no grbl, no force-include
+# Air-assist runtime wiring (features/air_assist.c) is a follow-up: the pure
+# mapping is host-tested; the spindle-state hook lands after first bench boot.
+FW_BUILD := build/firmware
+FW_LDS   := $(BANNER_LDS)
+
+GRBL_FW_OBJS := $(patsubst grbl/grbl/%.c,$(FW_BUILD)/%.o,$(addprefix grbl/grbl/,$(addsuffix .c,$(GRBL_CORE_PORTABLE) $(GRBL_CORE_GPIO_COMPAT))))
+SURFACE_FW_OBJS := $(FW_BUILD)/main_gd32.o $(FW_BUILD)/serial_gd32.o \
+                   $(FW_BUILD)/stepper_gd32.o $(FW_BUILD)/spindle_gd32.o
+PORT_FW_OBJS := $(FW_BUILD)/startup_gd32f103.o $(FW_BUILD)/system_gd32f103.o \
+                $(FW_BUILD)/uart_gd32f103.o $(FW_BUILD)/gpio_gd32f103.o \
+                $(FW_BUILD)/cpu_map_gd32.o \
+                $(FW_BUILD)/spindle_hw_gd32.o $(FW_BUILD)/flash_gd32.o \
+                $(FW_BUILD)/board_init.o
+FW_OBJS := $(PORT_FW_OBJS) $(SURFACE_FW_OBJS) $(FW_BUILD)/eeprom_gd32.o \
+           $(FW_BUILD)/board_defaults.o $(GRBL_FW_OBJS)
+
+# grbl core: grbl headers + cpu_map_gd32.h force-include (as the `size` probe).
+$(GRBL_FW_OBJS): $(FW_BUILD)/%.o: grbl/grbl/%.c $(GRBL_HDRS) $(HAL_HDRS) $(BOARD_HDRS)
+	@mkdir -p $(FW_BUILD)
+	$(CC_ARM) $(ARM_FLAGS) -c $< -o $@
+
+# Port surface (main/serial/stepper/spindle): same flags as their compile probes.
+$(SURFACE_FW_OBJS): $(FW_BUILD)/%.o: hal/gd32f103/%.c $(GRBL_HDRS) $(HAL_HDRS) $(BOARD_HDRS)
+	@mkdir -p $(FW_BUILD)
+	$(CC_ARM) $(ARM_FLAGS) -c $< -o $@
+
+# eeprom: no cpu_map force-include (matches the `eeprom` probe).
+$(FW_BUILD)/eeprom_gd32.o: hal/gd32f103/eeprom_gd32.c $(GRBL_HDRS) $(HAL_HDRS)
+	@mkdir -p $(FW_BUILD)
+	$(CC_ARM) $(EEPROM_FLAGS) -c $< -o $@
+
+# Port layer: no grbl headers, no force-include (matches banner/iotest flags).
+$(FW_BUILD)/system_gd32f103.o $(FW_BUILD)/uart_gd32f103.o $(FW_BUILD)/gpio_gd32f103.o: $(FW_BUILD)/%.o: hal/gd32f103/%.c $(HAL_HDRS)
+	@mkdir -p $(FW_BUILD)
+	$(CC_ARM) $(SPINDLE_HW_FLAGS) -c $< -o $@
+
+$(FW_BUILD)/spindle_hw_gd32.o: hal/gd32f103/spindle_hw_gd32.c $(HAL_HDRS) $(BOARD_HDRS)
+	@mkdir -p $(FW_BUILD)
+	$(CC_ARM) $(SPINDLE_HW_FLAGS) -c $< -o $@
+
+$(FW_BUILD)/flash_gd32.o: hal/gd32f103/flash_gd32.c $(HAL_HDRS)
+	@mkdir -p $(FW_BUILD)
+	$(CC_ARM) $(EEPROM_FLAGS) -c $< -o $@
+
+$(FW_BUILD)/board_init.o: $(BOARD_DIR)/board_init.c $(HAL_HDRS) $(BOARD_HDRS)
+	@mkdir -p $(FW_BUILD)
+	$(CC_ARM) $(SPINDLE_HW_FLAGS) -c $< -o $@
+
+# cpu_map_gd32.c: defines the og_compat_* shadow variables (SREG/DDR/PCINT sinks
+# for grbl's AVR-coupled critical sections + system_init; A18). Pure data.
+$(FW_BUILD)/cpu_map_gd32.o: hal/gd32f103/cpu_map_gd32.c $(HAL_HDRS)
+	@mkdir -p $(FW_BUILD)
+	$(CC_ARM) $(SPINDLE_HW_FLAGS) -c $< -o $@
+
+# board_defaults.c: machine default block (spec 08 §6) — needs grbl settings.h
+# (grbl headers + cpu_map force-include, same flags as the port surface).
+$(FW_BUILD)/board_defaults.o: $(BOARD_DIR)/board_defaults.c $(GRBL_HDRS) $(HAL_HDRS) $(BOARD_HDRS)
+	@mkdir -p $(FW_BUILD)
+	$(CC_ARM) $(ARM_FLAGS) -c $< -o $@
+
+$(FW_BUILD)/startup_gd32f103.o: hal/gd32f103/startup_gd32f103.s
+	@mkdir -p $(FW_BUILD)
+	$(CC_ARM) $(SPINDLE_HW_FLAGS) -c $< -o $@
+
+$(FW_BUILD)/firmware.elf: $(FW_OBJS) $(FW_LDS)
+	@mkdir -p $(FW_BUILD)
+	$(CC_ARM) -mcpu=cortex-m3 -mthumb -T$(FW_LDS) $(FW_OBJS) --specs=nano.specs -lm \
+	  -Wl,--gc-sections -Wl,-Map,$(FW_BUILD)/firmware.map -Wl,--print-memory-usage -o $@
+	$(OBJCOPY_ARM) -O binary $@ $(FW_BUILD)/firmware.bin
+	$(SZ_ARM) $@
+	@sz=$$(stat -f%z $(FW_BUILD)/firmware.bin 2>/dev/null || echo 0); \
+	echo "  size: $$sz B / $(SLOT_BYTES) B slot"; \
+	if [ "$$sz" -le "$(SLOT_BYTES)" ]; then echo "  FITS app slot"; else echo "  OVER BUDGET"; exit 1; fi
+	@python3 -c "import struct,sys; d=open('$(FW_BUILD)/firmware.bin','rb').read(); sp,r=struct.unpack_from('<II',d,0); ok=(0x20000000<=sp<=0x20005000) and (sp&0x2FFE0000)==0x20000000 and (r>>24)==0x08 and (r&1)==1 and 0x08006800<=(r&~1)<0x08006800+len(d) and len(d)<=$(SLOT_BYTES) and 0x08006800+len(d)<=0x0801E000; print('  vendor-bootloader constraints (SP in SRAM, reset 0x08+thumb, in-slot, <= slot, clear of settings page):', 'OK' if ok else 'FAIL'); sys.exit(0 if ok else 1)"
+
+firmware: $(FW_BUILD)/firmware.elf
+	@echo "== open-genmitsu firmware (grbl 1.1h + GD32F103 port, @0x08006800) =="
+	@echo "  artifact: $(FW_BUILD)/firmware.bin  (drop on SD as firmware.bin)"
 
 clean:
 	rm -rf build

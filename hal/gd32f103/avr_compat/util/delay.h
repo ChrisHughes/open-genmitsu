@@ -13,6 +13,15 @@
 #ifndef F_CPU
 #define F_CPU 72000000UL
 #endif
+/* _delay_us: NO-OP by design for the v1 build — tree-grep shows no caller in
+   the linked set (grbl's delay_us in nuts_bolts.c is unreferenced; limits/
+   report/stepper use delay_ms). Revisit if a caller ever lands. */
 static inline void _delay_us(double us) { (void)us; }
-static inline void _delay_ms(double ms) { (void)ms; }
+/* _delay_ms: REAL busy-wait via the SysTick primitive (system_gd32f103.c).
+   grbl's delay_ms/delay_sec (G4 dwell, safety-door delays) route through here,
+   so dwell/suspend timing is genuine on GD32. Calls the og_systick_* primitive
+   directly — NOT delay_ms — so grbl's strong delay_ms cannot recurse. */
+#include <stdint.h>
+extern void og_systick_delay_ms(uint32_t ms);
+static inline void _delay_ms(double ms) { og_systick_delay_ms((uint32_t)ms); }
 #endif
