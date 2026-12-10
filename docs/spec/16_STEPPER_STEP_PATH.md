@@ -250,4 +250,86 @@ edge), D1 (direction), driver/enable. The recommended isolation image has
 direct TIM2 step-rate / TIM3 pulse-width train with serial axis/rate/dir/
 enable control, reporting the actual ARR/PSC/Hz. Its bench result gates the
 next fix (grbl path vs hardware).
+
+---
+
+# Bench results (2026-12-09, session 2) — hardware-facing step path PROVEN HEALTHY
+
+Owner ran the discrimination suite on `steptest` (87e16ec) on the machine:
+
+1. **`s` steps the motor** — one step per press. The step channel
+   (PA2/3/4 → 6N137 opto → NE555 one-shot → driver CLK) is correct: waveform,
+   polarity, and pulse width all trigger the chain.
+2. **`f` flips direction when running, inert when stopped** — the dir channel
+   (PA5/6/7) drives CW/CCW correctly and emits no CLK edges of its own.
+   **No STEP/DIR swap.** (Closes the swap branch of D1; the `$3=2` semantics
+   question remains a stock-parity note, not a symptom suspect.)
+3. **`5` (1000 Hz) spins cleanly** — the entire hardware-facing step path is
+   healthy end-to-end: MCU pin → opto → 555 → TB67S109A CLK → motor.
+
+**D3 closed for the base chain.** The active-HIGH ~10 µs pulse
+(`BOARD_STEP_ACTIVE_HIGH = 1`) correctly triggers the inverting opto +
+edge-triggered 555; there is no idle-level / active-edge fault in the base
+path. The §D3 "prime jitter suspect" designation is retracted for the base
+chain (a pulse-width sweep for marginal 555 triggering stays optional polish).
+
+**Quantitative note (why `5` looks "much slower" than stock travel):**
+`5` = 1000 Hz = 1000/800 = 1.25 mm/s = **75 mm/min**. Stock full travel =
+2000 mm/min = 26.7 kHz. steptest `5` is therefore **26.7× slower than stock
+max — arithmetic, not a fault.** The presets are diagnostic rates (jitter
+region), not performance rates. The slow presets ('1'–'3') being "very slow +
+buzzy/gritty" is also expected at 1/32 µstep (50 Hz = 0.47 rpm; stick-slip at
+fine microstepping) — not a symptom.
+
+## The earlier "steptest = same symptom" read was a misread
+
+The first steptest pass was logged as "same symptom as the full firmware
+(extremely slow, loud buzz)" → "grbl motion path is exonerated." That
+conflated the *expected* slow/stitty behavior of the low-rate diagnostic
+presets with the full-firmware symptom. With `s`/`f`/`5` all proving out,
+**steptest is healthy at every rate** — it never reproduced the
+full-firmware symptom in the first place.
+
+## Static audit of the full-firmware rate path (2026-12-09)
+
+With the hardware exonerated, the full-firmware rate path was audited
+end-to-end. All clean:
+
+- **Segment rate math** (`stepper_gd32.c`): byte-identical to grbl 1.1h
+  `stepper.c` (`inv_rate = dt/Δsteps`, `cycles =
+  ceil(TICKS_PER_MICROSECOND·1e6·60·inv_rate)`, AMASS ladder, 0xffff
+  saturation). Not inverted.
+- **`TICKS_PER_MICROSECOND` = F_CPU/1e6 = 72** (grbl `nuts_bolts.h:47` +
+  avr_compat `util/delay.h` F_CPU=72 MHz); AMASS cutoffs (9000/18000/36000)
+  land as correct 72 MHz ticks.
+- **AMASS saturation is benign:** F10 floor ≈ 137 Hz vs true 133 Hz (~3% —
+  the logged cap error), not an inversion, nowhere near ~30 Hz.
+- **TIM2 hardware path** = exactly the mechanism steptest proved: PSC=0
+  (`stepper_init`, never rewritten), ARR=cycles_per_tick−1 per segment,
+  up-count + update IRQ. (grbl: OCR1A=cpt CTC; period differs ±1 tick —
+  negligible.)
+- **Settings chain is sound:** `main_gd32.c` boots `board_init_io →
+  eeprom_gd32_init (flash→RAM mirror) → serial_init → settings_init →
+  board_seed_defaults_if_generic`; an erased/corrupt page self-heals to grbl
+  generic defaults → machine-block seed (800 steps/mm, 2000 mm/min,
+  **50 mm/s² acceleration — nonzero**). No zero-settings path.
+
+## Overturned read + decisive next step
+
+The §"Owner symptom answers" read ("suspects stay with the hardware-facing
+step path: D3, D1, driver/enable") is **overturned** — the bench excludes
+those. The symptom ("higher F → slower", "barely moves at any F", "jitter ∝
+1/F") lives in the **grbl motion path's runtime dynamics** — and critically,
+**the symptom session likely predates `1a5c928`**, which fixed E-stop EXTI2
+handling (spurious alarm/limit readings could interrupt motion) and the TIM2
+ISR PRIMASK bracketing (segment-drain race). The full firmware has **not**
+been re-benched since that fix; steptest was tested instead.
+
+**Decisive next step (cheapest first):** re-flash the current firmware
+(`ab7b255`, post-1a5c928; `make firmware`) and re-jog at F10 / F600 / F2000.
+If motion is clean → the 1a5c928 estop/PRIMASK fix resolved it; close. If the
+symptom persists → build a rate-trace debug image (a `-D`-gated hook in
+`stepper_gd32.c` emitting per-segment on-wire cycles_per_tick/ARR/PSC/Hz, read
+out via a serial arm-character) for on-target ground truth of wire-rate vs F
+in one bench session.
 bring-up the real engine uses.

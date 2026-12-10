@@ -414,4 +414,35 @@ UDRE now runs only when `serial_write()` has armed it with data queued.
 **Bench confirmation (pending):** flash `build/firmware_dbg/firmware.bin`, run
 `usb_probe.py reset 8` → expect `X L E G S C M P R T b` **followed by the
 banner** (pre-fix it stopped dead at `b`). Then a Candle2 connect on the release
+
+## 2026-12-09 (session) — steptest discrimination: hardware step path PROVEN HEALTHY
+
+**Test:** `steptest` (87e16ec) discrimination suite on the machine, owner-run.
+
+**Results:**
+- `s` ×N → motor steps once per press. Step channel (PA2/3/4 → opto → 555 →
+  CLK) correct.
+- `f` → flips rotation direction when running; inert when stopped (no step).
+  Dir channel (PA5/6/7) correct; **no STEP/DIR swap**.
+- `5` (1000 Hz) → motor spins cleanly.
+
+**Proven:** the entire hardware-facing step path is healthy end-to-end (MCU
+pin → 6N137 → NE555 → TB67S109A CLK → motor). D3 (wrong idle level / active
+edge) closed for the base chain: the active-HIGH ~10 µs pulse correctly
+triggers the chain.
+
+**Quantitative:** `5` = 1 kHz = 75 mm/min vs stock max 2000 mm/min (26.7 kHz)
+→ 26.7× slower = arithmetic, not a fault. Slow presets ('1'–'3') being slow +
+buzz/gritty is expected at 1/32 µstep (50 Hz = 0.47 rpm).
+
+**Misread corrected:** the earlier "steptest = same symptom as full firmware"
+conclusion conflated expected low-rate behavior with the symptom. steptest is
+healthy; it never reproduced the full-firmware symptom.
+
+**Implication:** the full-firmware symptom (inverse feed / jitter / barely
+moves) is NOT in the hardware-facing step path. A static audit of the rate
+path (byte-identical to grbl, TICKS=72, PSC=0, AMASS benign, settings chain
+sound) is clean → the symptom is in runtime dynamics, and likely predates the
+1a5c928 estop-EXTI2 + PRIMASK fixes. **Next:** re-flash the post-1a5c928
+firmware and re-jog; if the symptom persists → rate-trace debug image.
 image should handshake instead of going silent.
