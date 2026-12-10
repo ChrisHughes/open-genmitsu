@@ -335,6 +335,38 @@ spindletest: $(SPINDLETEST_BUILD)/firmware.elf
 	echo "  size: $$sz B / $(SLOT_BYTES) B slot"; \
 	if [ "$$sz" -le "$(SLOT_BYTES)" ]; then echo "  FITS app slot"; else echo "  OVER BUDGET"; fi
 
+# ---- Stepper step-path bench test firmware (M2(b): step-chain isolation) ----
+# Minimal bootable image: safe pin bring-up + a DIRECT TIM2 step-rate / TIM3
+# pulse-width one-shot + serial axis/rate/dir/enable control. No grbl, no
+# planner, no settings. Isolates the step signal chain (opto+NE555) + TB67S109A
+# driver + enable rail from grbl motion logic to localize the "inverse-feed /
+# ~30 Hz jitter, steppers barely move" symptom (spec 16 clean-room review). Drop
+# build/steptest/firmware.bin on the SD as firmware.bin.
+STEPPLETEST_BUILD  := build/steptest
+STEPPLETEST_FLAGS  := -mcpu=cortex-m3 -mthumb -Os -std=gnu11 -g \
+                      -Ihal/gd32f103 -I$(BOARD_DIR)
+STEPPLETEST_SRCS   := hal/gd32f103/startup_gd32f103.s \
+                     hal/gd32f103/system_gd32f103.c \
+                     hal/gd32f103/uart_gd32f103.c \
+                     hal/gd32f103/gpio_gd32f103.c \
+                     hal/board/3018_prover_v2/board_init.c \
+                     test/steptest_main.c
+
+$(STEPPLETEST_BUILD)/firmware.elf: $(STEPPLETEST_SRCS) $(BANNER_LDS) $(HAL_HDRS) $(BOARD_HDRS)
+	@mkdir -p $(STEPPLETEST_BUILD)
+	$(CC_ARM) $(STEPPLETEST_FLAGS) -T$(BANNER_LDS) $(STEPPLETEST_SRCS) \
+	  --specs=nano.specs -Wl,--gc-sections -Wl,-Map,$(STEPPLETEST_BUILD)/firmware.map \
+	  -Wl,--print-memory-usage -o $@
+	$(OBJCOPY_ARM) -O binary $@ $(STEPPLETEST_BUILD)/firmware.bin
+	$(SZ_ARM) $@
+
+steptest: $(STEPPLETEST_BUILD)/firmware.elf
+	@echo "== stepper step-path bench test firmware =="
+	@echo "  artifact: $(STEPPLETEST_BUILD)/firmware.bin  (drop on SD as firmware.bin)"
+	@sz=$$(stat -f%z $(STEPPLETEST_BUILD)/firmware.bin 2>/dev/null || echo 0); \
+	echo "  size: $$sz B / $(SLOT_BYTES) B slot"; \
+	if [ "$$sz" -le "$(SLOT_BYTES)" ]; then echo "  FITS app slot"; else echo "  OVER BUDGET"; fi
+
 # ---- Full firmware (M2(c) integration: grbl core + GD32 port surface) ----
 # Links @0x08006800 (app slot behind the vendor bootloader; gd32f103_app.ld).
 # Three flag groups, matching the per-file compile probes above:
