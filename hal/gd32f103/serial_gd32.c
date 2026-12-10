@@ -26,6 +26,7 @@
 */
 #include "grbl.h"          /* pulls config.h (CMD_* macros) + cpu_map_gd32.h */
 #include "serial_gd32.h"
+#include "rate_trace_gd32.h" /* DBG_RATE_TRACE: on-wire step-rate readout (diagnostic only) */
 
 /* GD32F103 host UART bring-up (clocks / PA9-TX / PA10-RX / BRR / UE|TE|RE).
    Reused from the banner/iotest path (hal/gd32f103/uart_gd32f103.c). */
@@ -42,6 +43,16 @@ volatile uint8_t serial_rx_buffer_tail = 0;
 uint8_t serial_tx_buffer[TX_RING_BUFFER];
 uint8_t serial_tx_buffer_head = 0;
 volatile uint8_t serial_tx_buffer_tail = 0;
+
+#ifdef DBG_RATE_TRACE
+/* On-wire step-rate diagnostic state (docs/spec/16). rate_trace_snap/has are
+   written by the TIM2 step ISR (stepper_gd32.c); rate_trace_request is set by the
+   RX ISR below and consumed by serial_read() (main-loop context), which emits the
+   snapshot through the normal TX ring. Compiled out unless -DDBG_RATE_TRACE. */
+volatile rate_trace_t rate_trace_snap;
+volatile uint8_t rate_trace_request = 0;
+volatile uint8_t rate_trace_has = 0;
+#endif
 
 
 // Returns the number of bytes available in the RX serial buffer.
@@ -129,9 +140,43 @@ void avr_isr_SERIAL_UDRE(void)
 }
 
 
+#ifdef DBG_RATE_TRACE
+// --- On-wire step-rate trace emit (docs/spec/16) -----------------------------
+// Runs in serial_read() (main-loop busy-spin), i.e. main-program context, so the
+// serial_write() ring pushes below are race-free (single producer) and the bytes
+// drain asynchronously via the TXE ISR — the step ISR is never blocked. Tiny
+// self-contained formatters (no print.h dependency). Compiled out unless
+// -DDBG_RATE_TRACE (`make firmware_rt`).
+static void rt_put(uint32_t v) {
+  char b[10]; uint8_t i = 0;
+  if (v == 0) { serial_write('0'); return; }
+  while (v && i < sizeof(b)) { b[i++] = (char)('0' + (v % 10)); v /= 10; }
+  while (i) { serial_write((uint8_t)b[--i]); }
+}
+static void rt_str(const char *s) { while (*s) { serial_write((uint8_t)*s++); } }
+static void rate_trace_emit(void) {
+  rate_trace_t s = rate_trace_snap;   // stable local copy for formatting
+  if (!rate_trace_has) { rt_str("RT idle (no motion yet)\r\n"); return; }
+  // hz = F_CPU / ((arr+1)*(psc+1)*2^am) = actual microstep rate on the wire.
+  uint32_t denom = ((uint32_t)s.arr + 1u) * ((uint32_t)s.psc + 1u) * (1u << s.amass);
+  uint32_t hz = denom ? ((uint32_t)F_CPU / denom) : 0u;
+  rt_str("RT cpt="); rt_put(s.cpt);
+  rt_str(" arr=");   rt_put(s.arr);
+  rt_str(" psc=");   rt_put(s.psc);
+  rt_str(" am=");    rt_put(s.amass);
+  rt_str(" hz=");    rt_put(hz);
+  rt_str("\r\n");
+}
+#endif
+
 // Fetches the first byte in the serial read buffer. Called by main program.
 uint8_t serial_read()
 {
+#ifdef DBG_RATE_TRACE
+  // Diagnostic: a '`' from the host (set by the RX ISR) requests the on-wire
+  // step-rate trace. Emit it here (main-loop context) before servicing the read.
+  if (rate_trace_request) { rate_trace_request = 0; rate_trace_emit(); }
+#endif
   uint8_t tail = serial_rx_buffer_tail; // Temporary serial_rx_buffer_tail (to optimize for volatile)
   if (serial_rx_buffer_head == tail) {
     return SERIAL_NO_DATA;
@@ -159,6 +204,14 @@ void avr_isr_SERIAL_RX(void)
     // ORERR (GD32: read STAT then DATA). Drop the byte to re-sync the stream.
     (void)USART1_SR;
   }
+
+  #ifdef DBG_RATE_TRACE
+    // '`' (0x60) is not a grbl command. Intercept it before the realtime switch /
+    // RX buffering so grbl never sees it, and request a one-shot wire-rate trace.
+    // The emit runs in serial_read() (main-loop context — race-free with
+    // serial_write's single-producer TX ring). See rate_trace_gd32.h / spec 16.
+    if (data == '`') { rate_trace_request = 1; return; }
+  #endif
 
   // Pick off realtime command characters directly from the serial stream. These characters are
   // not passed into the main buffer, but these set system state flag bits for realtime execution.

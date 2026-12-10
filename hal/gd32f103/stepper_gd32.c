@@ -49,6 +49,7 @@
 #include "grbl.h"         /* config.h (force-includes cpu_map_gd32.h), system.h,
                              planner.h, spindle_control.h, nuts_bolts.h, math.h */
 #include "stepper_gd32.h" /* TIM2/TIM3 timing core: st_gd32_pulse_ticks() */
+#include "rate_trace_gd32.h" /* DBG_RATE_TRACE: on-wire step-rate snapshot (diagnostic only) */
 
 
 // Some useful constants. (Verbatim from grbl stepper.c.)
@@ -401,6 +402,16 @@ void TIM2_IRQHandler(void)
       // GD32: TIM2 ARR = period-1 (grbl: OCR1A = cycles_per_tick, CTC top = OCR1A).
       TIM2_ARR = st.exec_segment->cycles_per_tick - 1;
       st.step_count = st.exec_segment->n_step; // NOTE: Can sometimes be zero when moving slow.
+      #ifdef DBG_RATE_TRACE
+        // Diagnostic (docs/spec/16): latch this segment's on-wire timing so the host
+        // can read the actual step rate (send '`'). A few stores per segment load
+        // (segments are per-block, not per-step) — negligible; compiled out in release.
+        rate_trace_snap.cpt   = st.exec_segment->cycles_per_tick;
+        rate_trace_snap.arr   = st.exec_segment->cycles_per_tick - 1; // = TIM2_ARR as written
+        rate_trace_snap.psc   = (uint8_t)TIM2_PSC;                    // confirm 0 on the wire
+        rate_trace_snap.amass = st.exec_segment->amass_level;
+        rate_trace_has = 1;
+      #endif
       // If the new segment starts a new planner block, initialize stepper variables and counters.
       // NOTE: When the segment data index changes, this indicates a new planner block.
       if ( st.exec_block_index != st.exec_segment->st_block_index ) {

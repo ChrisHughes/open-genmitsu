@@ -332,4 +332,44 @@ symptom persists → build a rate-trace debug image (a `-D`-gated hook in
 `stepper_gd32.c` emitting per-segment on-wire cycles_per_tick/ARR/PSC/Hz, read
 out via a serial arm-character) for on-target ground truth of wire-rate vs F
 in one bench session.
+
+### Rate-trace image — BUILT (2026-12-09): `make firmware_rt`
+
+The debug image above now exists. `make firmware_rt` builds the full firmware
+with `-DDBG_RATE_TRACE` on the port surface (release `firmware` untouched —
+`FW_RT_FLAG` empty → byte-identical; verified: no rate-trace symbols or 0x60
+compare in the release map/disasm). Artifact: `build/firmware_rt/firmware.bin`
+(36,084 B / 96,256 B slot, FITS; bootloader constraints OK).
+
+**How it works** (all in `rate_trace_gd32.h` + the two port files):
+- **Latch** — the TIM2 step ISR snapshots each segment's `cycles_per_tick` /
+  `TIM2_ARR` / `TIM2_PSC` / AMASS level on every segment load (`stepper_gd32.c`),
+  so the snapshot always holds the current segment's on-wire timing.
+- **Trigger** — the host sends a lone backtick (`` ` ``, 0x60 — not a grbl
+  character). The RX ISR (`serial_gd32.c`) intercepts it before grbl sees it and
+  sets a request flag.
+- **Emit** — `serial_read()` (main-loop busy-spin context) formats + pushes the
+  snapshot through the normal TX ring (`serial_write`), so it never blocks or
+  races the step ISR (single-producer ring, async TXE drain).
+
+**Reply line:** `RT cpt=<..> arr=<..> psc=<..> am=<..> hz=<..>`, where
+`hz = F_CPU/((arr+1)*(psc+1)*2^am)` is the **actual microstep rate on the wire**.
+(`RT idle (no motion yet)` = the ISR never loaded a segment → motion isn't
+reaching the stepper engine — itself a finding.)
+
+**Bench protocol:** flash `firmware_rt`, jog an axis (continuous `$J=` or a long
+`G1`), send a single backtick while it runs at steady speed. Expected vs F
+(@ 800 steps/mm; `hz ≈ F/60×800`):
+
+| F | expected `RT` line | note |
+|---|---|---|
+| 10 | `cpt=65535 arr=65534 psc=0 am=3 hz=137` | AMASS saturation (~3% over true 133) |
+| 60 | `cpt=11250 arr=11249 psc=0 am=3 hz=800` | |
+| 600 | `cpt=4500 arr=4499 psc=0 am=1 hz=8000` | |
+| 2000 | `cpt=2700 arr=2699 psc=0 am=0 hz=26666` | |
+
+**Reading it:** hz matching these → the rate path is correct, symptom is
+elsewhere. hz wildly off (e.g. F600 → ~600 or ~80000) → rate-path bug localized,
+and the error's size/direction identifies it (×10 = amass/shift error; ÷800-ish =
+unit/step-scale error). `RT idle` while jogging → segments never reach the ISR.
 bring-up the real engine uses.

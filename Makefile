@@ -59,6 +59,13 @@ ARM_FLAGS := -mcpu=cortex-m3 -mthumb -Os -std=gnu11 \
              -Ihal/gd32f103/avr_compat -Ihal/gd32f103 -I$(BOARD_DIR) -Igrbl/grbl \
              -include cpu_map_gd32.h
 
+# Diagnostic build flags — empty in release, so release objects are byte-identical.
+#   FW_RT_FLAG : -DDBG_RATE_TRACE for the port surface (serial/stepper) — the
+#                `firmware_rt` on-wire step-rate trace image (docs/spec/16).
+#   FW_DBG_FLAG: -DDBG_RESET_TRACE for main_gd32.o only — the `firmware_dbg`
+#                reset-trace image (defined down with that target).
+FW_RT_FLAG :=
+
 # Header dependencies so header-only changes trigger rebuilds. The elf rules
 # compile several sources in ONE gcc invocation, so -MMD .d generation would
 # scatter .d files into the source tree — use explicit wildcard deps instead.
@@ -68,7 +75,7 @@ HAL_HDRS   := $(wildcard hal/gd32f103/*.h) \
 BOARD_HDRS := $(wildcard hal/board/*/*.h)
 GRBL_HDRS  := $(wildcard grbl/grbl/*.h)
 
-.PHONY: all test size stepper spindle eeprom banner iotest spindletest firmware clean
+.PHONY: all test size stepper spindle eeprom banner iotest spindletest firmware firmware_rt clean
 all: test
 
 # ---- host unit tests (mocked HAL) ----
@@ -399,10 +406,11 @@ $(GRBL_FW_OBJS): $(FW_BUILD)/%.o: grbl/grbl/%.c $(GRBL_HDRS) $(HAL_HDRS) $(BOARD
 	@mkdir -p $(FW_BUILD)
 	$(CC_ARM) $(ARM_FLAGS) -c $< -o $@
 
-# Port surface (main/serial/stepper/spindle): same flags as their compile probes.
+# Port surface (main/serial/stepper/spindle): same flags as their compile probes,
+# plus FW_RT_FLAG (empty in release; -DDBG_RATE_TRACE for `make firmware_rt`).
 $(SURFACE_FW_OBJS): $(FW_BUILD)/%.o: hal/gd32f103/%.c $(GRBL_HDRS) $(HAL_HDRS) $(BOARD_HDRS)
 	@mkdir -p $(FW_BUILD)
-	$(CC_ARM) $(ARM_FLAGS) -c $< -o $@
+	$(CC_ARM) $(ARM_FLAGS) $(FW_RT_FLAG) -c $< -o $@
 
 # eeprom: no cpu_map force-include (matches the `eeprom` probe).
 $(FW_BUILD)/eeprom_gd32.o: hal/gd32f103/eeprom_gd32.c $(GRBL_HDRS) $(HAL_HDRS)
@@ -478,6 +486,27 @@ firmware_dbg:
 	@$(MAKE) --no-print-directory FW_BUILD=$(FWDBG_BUILD) FW_DBG_FLAG=-DDBG_RESET_TRACE $(FWDBG_BUILD)/firmware.elf
 	@echo "  artifact: $(FWDBG_BUILD)/firmware.bin  (drop on SD as firmware.bin)"
 	@echo "  boot trace: L E G S C M P R T b [banner]  |  on soft-reset: X L ... (last mark = hang site; F's = hard fault)"
+
+# ---- Rate-trace diagnostic build (`make firmware_rt`) ------------------------
+# Same as `firmware`, but the port surface (serial_gd32.c / stepper_gd32.c) is
+# compiled with -DDBG_RATE_TRACE: the TIM2 step ISR latches each segment's on-wire
+# timing, and a lone backtick from the host makes the firmware reply
+#   RT cpt=<..> arr=<..> psc=<..> am=<..> hz=<..>
+# where hz = F_CPU/((arr+1)*(psc+1)*2^am) is the ACTUAL microstep rate on the wire.
+# Ground truth for wire-rate vs commanded F (docs/spec/16): localizes the
+# full-firmware slow/jitter symptom to the grbl rate path vs. the hardware (which
+# steptest already proved healthy). Release `firmware` is untouched (FW_RT_FLAG
+# empty -> byte-identical objects). Output lands in build/firmware_rt/.
+FWRT_BUILD := build/firmware_rt
+
+.PHONY: firmware_rt
+firmware_rt:
+	@echo "== rate-trace diagnostic firmware (DBG_RATE_TRACE) =="
+	@$(MAKE) --no-print-directory FW_BUILD=$(FWRT_BUILD) FW_RT_FLAG=-DDBG_RATE_TRACE $(FWRT_BUILD)/firmware.elf
+	@echo "  artifact: $(FWRT_BUILD)/firmware.bin  (drop on SD as firmware.bin)"
+	@echo "  usage: jog an axis, then send a single backtick character while it runs;"
+	@echo "         reply 'RT cpt=.. arr=.. psc=.. am=.. hz=..' = the real microstep rate."
+	@echo "         compare hz to F/60*steps_per_mm (e.g. F600 @ 800 steps/mm => expect hz ~ 8000)."
 
 clean:
 	rm -rf build
