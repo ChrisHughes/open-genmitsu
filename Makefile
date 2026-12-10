@@ -40,10 +40,14 @@ SLOT_BYTES := 96256          # app slot 0x08006800..0x0801DFFF (spec 00 §3)
 # GRBL_CORE_GPIO_COMPAT are the pure-GPIO files that compile via the
 # cpu_map_gd32.h compat layer (ledger A18). spindle_control is EXCLUDED — it is
 # replaced by a native GD32 driver (ledger A19: its VARIABLE_SPINDLE path drives
-# AVR timer registers that don't map to GD32 TIM1).
+# AVR timer registers that don't map to GD32 TIM1). system is EXCLUDED too — it
+# is replaced by hal/gd32f103/system_gd32.c, a verbatim fork whose 8
+# system_set/clear_exec_* critical-section handlers use a true Cortex-M3 PRIMASK
+# save/restore (grbl's `SREG = sreg` byte store cannot write PRIMASK and would
+# strand interrupts; see the fork header + avr_compat/avr/interrupt.h).
 GRBL_CORE_PORTABLE := gcode jog motion_control nuts_bolts planner print \
                       protocol report settings
-GRBL_CORE_GPIO_COMPAT := coolant_control limits probe system
+GRBL_CORE_GPIO_COMPAT := coolant_control limits probe
 GRBL_CORE_OBJS := $(addprefix build/size/,$(addsuffix .o,$(GRBL_CORE_PORTABLE) $(GRBL_CORE_GPIO_COMPAT)))
 
 # Board selection: the MCU port surface reads hal/board/<board>/board_config.h;
@@ -117,6 +121,19 @@ build/test_serial_gd32: hal/gd32f103/serial_gd32.c hal/gd32f103/serial_gd32.h \
 	  -include hal/gd32f103/cpu_map_gd32.h \
 	  -o $@ test/host/test_serial_gd32.c hal/gd32f103/serial_gd32.c -lm
 
+# GD32 E-stop path (EXTI line 2 on PB2). Compiles the REAL estop_gd32.c
+# (estop_init + the EXTI2 vector) against the avr_compat shims + a RAM-backed
+# EXTI/AFIO/NVIC register stub (register relocation); verifies the E-stop
+# arming: port select, rising edge, interrupt enable, stale-pending clear, NVIC.
+build/test_estop_gd32: test/host/test_estop_gd32.c hal/gd32f103/estop_gd32.c \
+                       hal/gd32f103/estop_gd32.h hal/gd32f103/gd32f103.h
+	@mkdir -p build
+	$(CC_HOST) -std=c11 -Wall -Wextra -O2 -g \
+	  -DOG_TEST_REGISTER_BASE_RELOCATE \
+	  -Ihal/gd32f103/avr_compat -Ihal/gd32f103 -Ihal/board/3018_prover_v2 -Igrbl/grbl \
+	  -include hal/gd32f103/cpu_map_gd32.h \
+	  -o $@ test/host/test_estop_gd32.c hal/gd32f103/estop_gd32.c -lm
+
 # GD32 settings/EEPROM persistence (M2(c), spec 08 §4). Compiles the REAL
 # eeprom_gd32.c (grbl eeprom byte API over a page-buffered flash mirror) against
 # stubbed flash_gd32 functions backed by a RAM model of the 1 KB settings page;
@@ -139,7 +156,7 @@ build/test_board_defaults: hal/board/3018_prover_v2/board_defaults.c \
 	  -include hal/gd32f103/cpu_map_gd32.h \
 	  -o $@ test/host/test_board_defaults.c hal/board/3018_prover_v2/board_defaults.c
 
-test: build/test_air_assist build/test_gpio_pure build/test_cpu_map build/test_stepper_gd32 build/test_spindle_gd32 build/test_serial_gd32 build/test_eeprom_gd32 build/test_board_defaults
+test: build/test_air_assist build/test_gpio_pure build/test_cpu_map build/test_stepper_gd32 build/test_spindle_gd32 build/test_serial_gd32 build/test_eeprom_gd32 build/test_board_defaults build/test_estop_gd32
 	@echo "== running host unit tests =="
 	@./build/test_air_assist
 	@./build/test_gpio_pure
@@ -149,6 +166,7 @@ test: build/test_air_assist build/test_gpio_pure build/test_cpu_map build/test_s
 	@./build/test_serial_gd32
 	@./build/test_eeprom_gd32
 	@./build/test_board_defaults
+	@./build/test_estop_gd32
 
 # ---- ARM core size probe (compile-only; validates the lean budget) ----
 build/size/%.o: grbl/grbl/%.c $(GRBL_HDRS) $(HAL_HDRS)
@@ -158,8 +176,8 @@ build/size/%.o: grbl/grbl/%.c $(GRBL_HDRS) $(HAL_HDRS)
 size: $(GRBL_CORE_OBJS)
 	@echo "== grbl 1.1h core compiled for Cortex-M3 (-Os) =="
 	@$(SZ_ARM) $(GRBL_CORE_OBJS) | awk 'NR>1 && $$1~/^[0-9]+$$/{t+=$$1;d+=$$2;b+=$$3} END{print "  portable core text+data: " (t+d) " B  (+" b " B .bss RAM)"}'
-	@echo "  = 10 portable + 4 GPIO files via cpu_map_gd32.h compat (A18)."
-	@echo "  spindle_control REPLACED natively (A19); port surface (main/serial/"
+	@echo "  = 10 portable + 3 GPIO files via cpu_map_gd32.h compat (A18)."
+	@echo "  spindle_control REPLACED natively (A19); system FORKED to system_gd32.c (critical-section PRIMASK fix); port surface (main/serial/"
 	@echo "  stepper/eeprom) replaced in M2(b/c)."
 	@echo "  app-slot budget: $(SLOT_BYTES) B  (core only; + port layer + features)"
 
@@ -329,8 +347,12 @@ FW_BUILD := build/firmware
 FW_LDS   := $(BANNER_LDS)
 
 GRBL_FW_OBJS := $(patsubst grbl/grbl/%.c,$(FW_BUILD)/%.o,$(addprefix grbl/grbl/,$(addsuffix .c,$(GRBL_CORE_PORTABLE) $(GRBL_CORE_GPIO_COMPAT))))
+# system_gd32.o = the forked system.c (critical-section PRIMASK fix). Needs grbl
+# headers + cpu_map_gd32.h force-include (CONTROL_*/PCICR macros), so it rides the
+# SURFACE pattern rule (ARM_FLAGS), not the port-layer rule.
 SURFACE_FW_OBJS := $(FW_BUILD)/serial_gd32.o \
-                   $(FW_BUILD)/stepper_gd32.o $(FW_BUILD)/spindle_gd32.o
+                   $(FW_BUILD)/stepper_gd32.o $(FW_BUILD)/spindle_gd32.o \
+                   $(FW_BUILD)/system_gd32.o $(FW_BUILD)/estop_gd32.o
 PORT_FW_OBJS := $(FW_BUILD)/startup_gd32f103.o $(FW_BUILD)/system_gd32f103.o \
                 $(FW_BUILD)/uart_gd32f103.o $(FW_BUILD)/gpio_gd32f103.o \
                 $(FW_BUILD)/cpu_map_gd32.o \

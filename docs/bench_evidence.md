@@ -344,3 +344,74 @@ confirmed the SysTick/delay path; the image survived a power-cycle reboot.)
 the already-running banner image; CH340 re-enumeration survived a board
 power-cycle (same node name); one monitor crash (ENXIO) during a power-cycle
 motivated the `usb_probe.py mon` link-loss hardening (uncommitted pending review).
+
+---
+
+## 2026-12-08 — Soft-reset dead-end: root-caused + fixed (spurious TXE dispatch)
+
+**Symptom:** the full firmware (grbl 1.1h port) runs fine from a fresh power-on
+(banner prints, host commands OK) but goes **completely silent** after a soft
+reset (`0x18`) — exactly what Candle2 sends on every connect. Stock firmware
+handles `0x18` fine, so the bug is ours.
+
+**Capture (owner-run, `usb_probe.py reset 30` on the DBG_RESET_TRACE image):**
+
+```
+sent 0x18 (soft reset); capturing raw for 30.0 s ...
+15:28:41 b'\x00XLEGSCMPRTb'
+```
+
+Marker legend (main_gd32.c `DBG_RESET_TRACE`): boot = `L E G S C M P R T b`
+then banner; on `0x18` the loop returns (`X`) and re-inits (`L…`). Decoding:
+`X` = protocol_main_loop **returned** (mc_reset ran → RX + reset path fine);
+`L E G S C M P R T` = eeprom/gc/spindle/coolant/limits/probe/plan_reset/
+st_reset all completed; `b` = pre-`report_init_message`. **Trace dies at `b`**
+→ the hang is inside `report_init_message()` (the first *ring-buffer* TX of the
+re-init). The polled markers (direct `USART1_DR`) all worked; the banner never
+came out. The leading `\x00` is the smoking gun (see root cause).
+
+**Root cause — `USART1_IRQHandler` dispatched on the bare TXE status bit.**
+grbl's AVR core has two USART vectors; the M3 port uses one dispatcher routing
+`RXNE→RX body`, `TXE→UDRE body`. But **TXE is set whenever the shift register is
+empty — including when idle with the TX ring empty.** So when the `0x18` byte
+arrived, the RXNE interrupt fired and the dispatcher *also* saw TXE set → it
+called `avr_isr_SERIAL_UDRE()` with an **empty** ring and TBEIE **disarmed**.
+That spurious UDRE:
+1. wrote `serial_tx_buffer[tail]` (a BSS-zero slot) to DR → the captured `\x00`;
+2. advanced `tail` past `head`, so the ring read **"full"**.
+
+The re-init then cleared `sys_rt_exec_state` (so `serial_write`'s EXEC_RESET
+escape was off) and `report_init_message` → `serial_write` spun forever on the
+"full" ring → **silent hang**. Boot worked only because no RX interrupt precedes
+the first banner. A single `0x18` = one spurious UDRE = ring full = hang —
+precisely Candle2's connect sequence.
+
+**Fix (hal/gd32f103/serial_gd32.c):** gate the UDRE body on TBEIE (the GD32 twin
+of grbl's UDRIE0), reproducing the two-vector semantics:
+
+```c
+uint32_t sr  = USART1_SR;
+uint32_t cr1 = USART1_CR1;
+if (sr & USART_SR_RXNE) { avr_isr_SERIAL_RX(); }
+if ((sr & USART_SR_TXE) && (cr1 & USART_CR1_TBEIE)) { avr_isr_SERIAL_UDRE(); }
+```
+
+UDRE now runs only when `serial_write()` has armed it with data queued.
+
+**Verification (logic proven without hardware):**
+- New host regression test `test_spurious_udre_regression` reproduces the exact
+  condition (RX interrupt, idle transmitter: TXE set, TBEIE disarmed, ring
+  empty). **Revert-check:** with the bug reintroduced it fails cleanly
+  (`tx ring not corrupted` / `serial_write would hang`), no hang; with the fix
+  the serial suite is **174/174** and the full host suite stays green.
+- **Disassembly** of the rebuilt `USART1_IRQHandler` (@0x08007000) confirms the
+  gate in the binary: loads `USART1_CR1` (0x4001380C), tests SR bit7 (TXE)
+  **and** CR1 bit7 (TBEIE); `avr_isr_SERIAL_UDRE` is reachable only when both
+  are set.
+- Release image rebuilt: 35,508 B / 96,256 B slot (fits; +8 B for the gate),
+  vendor-bootloader constraints OK.
+
+**Bench confirmation (pending):** flash `build/firmware_dbg/firmware.bin`, run
+`usb_probe.py reset 8` → expect `X L E G S C M P R T b` **followed by the
+banner** (pre-fix it stopped dead at `b`). Then a Candle2 connect on the release
+image should handshake instead of going silent.

@@ -337,10 +337,27 @@ void st_go_idle()
    time). Motion logic below is grbl 1.1h verbatim. */
 void TIM2_IRQHandler(void)
 {
+#if defined(__arm__) && defined(__thumb__)
+  // Cortex-M3 does NOT auto-save/restore PRIMASK on exception entry/exit, and
+  // this ISR runs grbl critical sections (system_set_exec_state_flag on segment
+  // drain, st_go_idle). The avr_compat cli()/sei() shim now makes `SREG = sreg`
+  // a true PRIMASK restore, so those sections self-heal; this ISR-level
+  // save/restore is defense-in-depth AND covers the early `return` paths (the
+  // busy guard and the segment-drain exit at the end of homing) that a
+  // tail-only restore would skip. Restoring the entry PRIMASK guarantees the
+  // vector leaves the interrupt state exactly as it found it.
+  uint32_t primask;
+  __asm volatile ("mrs %0, PRIMASK" : "=r" (primask) :: "memory");
+#endif
   // Acknowledge the update interrupt (TIM2_SR is rc_w0: write 0 to clear UIF).
   TIM2_SR = ~TIM_SR_UIF;
 
-  if (busy) { return; } // The busy-flag is used to avoid reentering this interrupt
+  if (busy) {
+#if defined(__arm__) && defined(__thumb__)
+    __asm volatile ("msr PRIMASK, %0" :: "r" (primask) : "memory");
+#endif
+    return;
+  } // The busy-flag is used to avoid reentering this interrupt
 
   // Set the direction pins a couple of nanoseconds before we step the steppers
   // (atomic BOP/BC — replaces grbl's DIRECTION_PORT ODR read-modify-write).
@@ -418,6 +435,9 @@ void TIM2_IRQHandler(void)
         if (st.exec_block->is_pwm_rate_adjusted) { spindle_set_speed(SPINDLE_PWM_OFF_VALUE); }
       #endif
       system_set_exec_state_flag(EXEC_CYCLE_STOP); // Flag main program for cycle end
+#if defined(__arm__) && defined(__thumb__)
+      __asm volatile ("msr PRIMASK, %0" :: "r" (primask) : "memory");
+#endif
       return; // Nothing to do but exit.
     }
   }
@@ -491,6 +511,9 @@ void TIM2_IRQHandler(void)
     st.step_outbits_dual ^= step_port_invert_mask_dual;
   #endif
   busy = false;
+#if defined(__arm__) && defined(__thumb__)
+  __asm volatile ("msr PRIMASK, %0" :: "r" (primask) : "memory");
+#endif
 }
 
 

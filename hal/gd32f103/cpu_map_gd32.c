@@ -16,8 +16,13 @@
 volatile uint32_t og_compat_ddr_shadow = 0;
 /* Absorbs grbl PCICR / PCMSK writes (no AVR PCINT on GD32; limits are polled). */
 volatile uint32_t og_compat_pcint_shadow = 0;
-/* SREG stand-in for system.c's `sreg=SREG; cli(); ...; SREG=sreg;` critical
-   sections. M2(a) = compile milestone: this is a benign placeholder. M2(c) must
-   wire real Cortex-M3 critical sections (PRIMASK save/restore via the HAL) so
-   sys_rt_exec_* read-modify-writes are genuinely interrupt-protected. */
+/* SREG stand-in: the byte grbl's `sreg = SREG` reads and `SREG = sreg` writes.
+   NOTE: a bare `SREG = sreg` byte store CANNOT write the Cortex-M3 PRIMASK
+   register, so it must never be relied on to restore the interrupt state. The
+   real critical-section save/restore is done by og_crit_enter()/og_crit_exit()
+   (avr_compat/avr/interrupt.h) inside the forked system_gd32.c handlers — the
+   only place grbl's AVR `sreg=SREG; cli(); ...; SREG=sreg;` idiom used to live.
+   This byte is kept in sync by cli()/sei() and remains as the SREG sink so the
+   vendored grbl.h / any stray SREG reference still compiles. Initial value 0 =
+   interrupts enabled (CPSIE i in main_gd32.c). */
 volatile uint8_t og_compat_sreg = 0;

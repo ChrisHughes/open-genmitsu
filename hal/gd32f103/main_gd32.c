@@ -25,6 +25,7 @@
 #include "board_init.h"    /* board_init_io() — 3018-ProVer-V2 pin bring-up */
 #include "board_defaults.h" /* board_seed_defaults_if_generic() — spec 08 §6 */
 #include "eeprom_gd32.h"   /* eeprom_gd32_init / eeprom_commit */
+#include "estop_gd32.h"    /* estop_init() — E-stop (PB2) EXTI2 emergency stop */
 
 /* ---- Reset-path diagnostic trace (ONLY with -DDBG_RESET_TRACE; `make firmware_dbg`) ----
    The Candle2 soft-reset (0x18) dead-end: the board goes silent after mc_reset().
@@ -100,6 +101,12 @@ int main(void)
 
   memset(sys_position,0,sizeof(sys_position)); // Clear machine position.
   sei(); // Enable interrupts
+
+  // PORT ADDITION: arm the E-stop (PB2) EXTI2 emergency stop NOW, after sei()
+  // (so the EXTI2 NVIC line only fires once interrupts are live). estop_init()
+  // clears EXTI_PD first, so a pin already held in its actuated state at boot
+  // does not raise a spurious alarm; the next actual press does. See estop_gd32.c.
+  estop_init();
 
   // Initialize system state.
   #ifdef FORCE_INITIALIZATION_ALARM

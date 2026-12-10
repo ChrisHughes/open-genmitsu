@@ -225,12 +225,42 @@ void serial_reset_read_buffer()
 // once and routes to the matching handler body:
 //   RBNE/RXNE -> avr_isr_SERIAL_RX    (grbl ISR(SERIAL_RX), armed by RXCIE0)
 //   TXE       -> avr_isr_SERIAL_UDRE  (grbl ISR(SERIAL_UDRE), armed by UDRIE0)
+// The UDRE body is GATED on TBEIE (the GD32 twin of grbl's UDRIE0). TXE is set
+// whenever the shift register is empty — including when idle with the TX ring
+// empty — so routing on the bare TXE bit fired a spurious UDRE on every RX
+// interrupt: it emitted a stale buffer byte AND advanced tail past head, so the
+// ring read "full" and the next serial_write() spun forever. That is the Candle2
+// soft-reset dead-end (0x18 -> RXNE ISR -> spurious UDRE -> the re-init's
+// report_init_message() hung). Gating on TBEIE reproduces grbl's two-vector
+// semantics: the UDRE body only runs when serial_write() armed it with data.
 // A condition not set in this snapshot keeps its interrupt line asserted, so the
 // NVIC re-enters here and it is handled on the next pass. RX is serviced first to
 // drain DR promptly and avoid an overrun.
+//
+// PRIMASK save/restore around the dispatch. Cortex-M3 does NOT auto-save/restore
+// PRIMASK on exception entry/exit, and grbl's critical sections
+// (`uint8_t sreg = SREG; cli(); ...; SREG = sreg;`) cannot restore it on this
+// port: `SREG` maps to the og_compat_sreg shadow byte, so `SREG = sreg` is a
+// plain store that never writes the PRIMASK register — `cli()` (CPSID i) leaves
+// PRIMASK=1 stranded. The 0x18 soft-reset path runs exactly one such critical
+// section inside this ISR (RXNE -> mc_reset -> system_set_exec_state_flag), so
+// without this bracket the ISR would return with PRIMASK=1 and every later
+// interrupt — including the TXE that drains the re-init banner — would be dead.
+// Saving PRIMASK on entry and restoring it on exit makes this ISR leave the
+// interrupt state exactly as it found it (PRIMASK=0 for a maskable vector).
+// Gated to the Cortex-M target: the host unit test compiles this same file, and
+// `__arm__`/`__thumb__` are only defined for the arm-none-eabi -mthumb build.
 void USART1_IRQHandler(void)
 {
+#if defined(__arm__) && defined(__thumb__)
+  uint32_t primask;
+  __asm volatile ("mrs %0, PRIMASK" : "=r" (primask) :: "memory");
+#endif
   uint32_t sr = USART1_SR;
+  uint32_t cr1 = USART1_CR1;
   if (sr & USART_SR_RXNE) { avr_isr_SERIAL_RX(); }
-  if (sr & USART_SR_TXE)  { avr_isr_SERIAL_UDRE(); }
+  if ((sr & USART_SR_TXE) && (cr1 & USART_CR1_TBEIE)) { avr_isr_SERIAL_UDRE(); }
+#if defined(__arm__) && defined(__thumb__)
+  __asm volatile ("msr PRIMASK, %0" :: "r" (primask) : "memory");
+#endif
 }

@@ -201,6 +201,50 @@ static void test_dispatcher(void)
   CHECK(serial_get_rx_buffer_count() == rx_before, "dispatcher: no flags -> no side effect");
 }
 
+/* REGRESSION — the Candle2 soft-reset dead-end (the 0x18 hang). When an RX
+   interrupt arrives while the transmitter is IDLE (TXE set, TBEIE disarmed, TX
+   ring empty), the dispatcher must NOT run the UDRE body. Pre-fix, routing on the
+   bare TXE bit fired a spurious UDRE that emitted a stale buffer byte and advanced
+   tail past head, so the ring read "full" and the next serial_write() spun forever
+   (the re-init's report_init_message() never printed -> silent board). */
+static void test_spurious_udre_regression(void)
+{
+  printf("test_spurious_udre_regression\n");
+  /* Clean idle-transmitter state: drain any leftover TX, empty RX, TBEIE disarmed. */
+  while (serial_get_tx_buffer_count() > 0) {
+    REG_USART1_CR1 |= USART_CR1_TBEIE;
+    REG_USART1_SR = USART_SR_TXE;
+    USART1_IRQHandler();
+  }
+  serial_reset_read_buffer();
+  REG_USART1_CR1 &= ~USART_CR1_TBEIE;
+  CHECK(serial_get_tx_buffer_count() == 0, "regression: tx empty at start");
+  CHECK((REG_USART1_CR1 & USART_CR1_TBEIE) == 0, "regression: TBEIE disarmed at start");
+
+  /* The exact Candle2 condition: an RX byte arrives while the transmitter is IDLE
+     (TXE set, TBEIE disarmed, TX ring empty) — e.g. the 0x18 soft-reset byte. */
+  REG_USART1_DR = 'B';   /* bufferable g-code char (<=0x7F, not a realtime cmd) */
+  REG_USART1_SR = USART_SR_RXNE | USART_SR_TXE;
+  USART1_IRQHandler();
+
+  /* RX body must still run (the byte is buffered for the main loop). */
+  CHECK(serial_get_rx_buffer_count() == 1, "regression: RX body ran despite idle TXE");
+  CHECK(serial_read() == 'B', "regression: RX byte buffered correctly");
+  /* UDRE body must NOT run: ring tail untouched. Pre-fix it advanced tail past
+     head on the empty ring, so the ring read "full" and serial_write spun. */
+  CHECK(serial_get_tx_buffer_count() == 0, "regression: tx ring not corrupted");
+  CHECK((REG_USART1_CR1 & USART_CR1_TBEIE) == 0, "regression: TBEIE stays disarmed");
+
+  /* The payoff: with the ring intact, serial_write must NOT spin. Guarded so a
+     regression fails cleanly instead of hanging the suite. */
+  if (serial_get_tx_buffer_count() == 0) {
+    serial_write('Z');
+    CHECK(serial_get_tx_buffer_count() == 1, "regression: serial_write succeeds post-RX (no hang)");
+  } else {
+    CHECK(0, "regression: tx ring corrupted -> serial_write would hang");
+  }
+}
+
 int main(void)
 {
   /* Point the relocated register bases at the RAM block before any ISR runs. */
@@ -210,6 +254,7 @@ int main(void)
   test_ring_buffer();
   test_realtime_dispatch();
   test_dispatcher();
+  test_spurious_udre_regression();
   printf("-- %d/%d checks passed --\n", g_checks - g_failed, g_checks);
   return g_failed ? 1 : 0;
 }

@@ -281,6 +281,11 @@
    >= 32 -> its enable/pending live in NVIC BANK 1 (ISER1/ICER1/ISPR1/ICPR1
    below), NOT the bank-0 ISER0 the stepper (IRQ28/29) uses. */
 #define USART1_IRQn           37
+/* EXTI line 2 = the E-stop input (PB2) on this board. GD32F10x UM Table 6-2
+   (interrupt vector table): EXTI line2 = IRQ 8 (vector index 24) — NOT IRQ 9,
+   which is EXTI line3. Cross-check: spec 00 records the vendor MPG on EXTI1 =
+   IRQ7, so EXTI2 = IRQ8. IRQ 8 < 32 -> NVIC bank 0. */
+#define EXTI2_IRQn            8
 
 /* NVIC (Cortex-M3 system-control space) — interrupt enable / pending / priority.
    ISER/ICER/ISPR/ICPR are 32-bit banks; IRQ n (< 32) lives in bank 0. IPR is
@@ -339,6 +344,33 @@ extern uintptr_t og_test_usart1_base;  /* strong in test_serial_gd32.c -> RAM */
 #define USART_CR1_TBEIE      (1UL << 7)
 #define USART_CR1_TCIE       (1UL << 6)
 #define USART_CR1_IDLEIE     (1UL << 4)
+
+/* ---- EXTI (external interrupt / event controller) — GD32F10x UM §6.6,
+   base 0x40010400. GD32 register names differ from STM32's EXTI (EXTI_IMASK
+   -> EXTI_INTEN, EXTI_EXTICR -> AFIO_EXTISSx); offsets/semantics match RM0008.
+   Used ONLY by the E-stop path (estop_gd32.c): E-stop PB2 = EXTI line 2.
+   Bases are macro-relocatable for host unit tests (same pattern as USART1 /
+   NVIC above): with -DOG_TEST_REGISTER_BASE_RELOCATE they resolve to
+   og_test_exti_base / og_test_afio_base (strong-defined in the test). ---- */
+#ifdef OG_TEST_REGISTER_BASE_RELOCATE
+extern uintptr_t og_test_exti_base;    /* EXTI block base  -> RAM stub in test */
+extern uintptr_t og_test_afio_base;    /* AFIO block base  -> RAM stub in test */
+#define EXTI_BASE             og_test_exti_base
+#define AFIO_EXTI_BASE        og_test_afio_base
+#else
+#define EXTI_BASE             0x40010400UL
+#define AFIO_EXTI_BASE        AFIO_BASE
+#endif
+#define EXTI_INTEN            (*(volatile uint32_t *)(EXTI_BASE + 0x00UL)) /* interrupt mask (STM32 IMASK) */
+#define EXTI_EVEN             (*(volatile uint32_t *)(EXTI_BASE + 0x04UL)) /* event mask (STM32 EMASK)    */
+#define EXTI_RTEN             (*(volatile uint32_t *)(EXTI_BASE + 0x08UL)) /* rising-edge trigger enable  */
+#define EXTI_FTEN             (*(volatile uint32_t *)(EXTI_BASE + 0x0CUL)) /* falling-edge trigger enable */
+#define EXTI_PD               (*(volatile uint32_t *)(EXTI_BASE + 0x14UL)) /* pending (write-1-to-clear)  */
+/* AFIO EXTI source selection. GD32 splits STM32's single EXTICR into four
+   registers (AFIO_EXTISS0..3, offsets 0x08/0x0C/0x10/0x14). Line 2 selects
+   EXTISS0 EXTI2_SS[3:0] (bits 11:8). UM §7.5: EXTI2_SS 0b0001 = PB2, 0b0000 =
+   PA2, 0b0010 = PC2, ... ("Other configurations are reserved"). */
+#define AFIO_EXTISS0          (*(volatile uint32_t *)(AFIO_EXTI_BASE + 0x08UL))
 
 /* Vector table base for this image (app slot behind the vendor bootloader). */
 #define APP_VECTOR_BASE      0x08006800UL

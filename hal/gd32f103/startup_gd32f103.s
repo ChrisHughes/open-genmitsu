@@ -37,7 +37,15 @@
        vector index 53) = host-UART RX/TX dispatcher are wired to the native
        engines (stepper_gd32.c / serial_gd32.c) via the weak aliases below; every
        other IRQ defaults (banner/iotest link neither engine and use none). */
-    .rept 28
+    /* IRQ8 (EXTI line 2, vector index 24) = E-stop (PB2) input. It sits inside
+       the leading .rept 28, so rebuild that block: IRQ0-7 default, EXTI2 at
+       IRQ8, IRQ9-27 default. (GD32 UM Table 6-2: EXTI line2 = IRQ8, NOT IRQ9 —
+       IRQ9 is EXTI line3; enabling the wrong line left the E-stop ISR dead.) */
+    .rept 8                  /* IRQ0-7 = vector index 16-23              */
+    .word Default_Handler
+    .endr
+    .word EXTI2_IRQHandler   /* IRQ8  = vector index 24: E-stop (EXTI line 2) */
+    .rept 19                 /* IRQ9-27 = vector index 25-43             */
     .word Default_Handler
     .endr
     .word TIM2_IRQHandler    /* IRQ28 = vector index 44: step-rate ISR   */
@@ -83,6 +91,11 @@
        strong USART1_IRQHandler in serial_gd32.c overrides this. */
     .weak USART1_IRQHandler
     .thumb_set USART1_IRQHandler, Default_Handler
+    /* E-stop (EXTI line 2, IRQ9). Weak so banner/iotest (which do not link
+       estop_gd32.c) still resolve to Default_Handler; the firmware build's
+       strong EXTI2_IRQHandler in estop_gd32.c overrides this. */
+    .weak EXTI2_IRQHandler
+    .thumb_set EXTI2_IRQHandler, Default_Handler
 
 /* ---- Reset handler ---- */
     .thumb_func
