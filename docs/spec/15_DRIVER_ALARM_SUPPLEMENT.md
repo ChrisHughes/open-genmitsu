@@ -49,8 +49,10 @@ by **polling** (TIM4/UI), not by this EXTI. ⇒ **PB2 is not the driver-alarm in
   `FUN_0800D204`. Catching a driver stall/fault during motion is where an alarm line belongs.
 - **Raises an alarm-subsystem flag.** On a PB3 change, `FUN_0800D220` does `*0x20000028=0`,
   copies 12 B `0x200005A0→0x200005AC`, and **sets bit 6 (`0x40`) of flag byte `0x20000029`**.
-- **On the alarm-code-5 path.** `FUN_0800C4D0` reads PB3 and calls `FUN_080145E4(5)` (alarm 5).
-  `FUN_08011B7E` reads PB3 together with the limit mask.
+- **On the alarm-code-4/5 path.** `FUN_0800C4D0` reads PB3 (`FUN_0800D204`): if PB3 is
+  **already active at the check** it raises **alarm 4** (`FUN_080145E4(4)`); if PB3 **changes
+  state during the move** it raises **alarm 5** (`FUN_080145E4(5)`). `FUN_08011B7E` reads PB3
+  together with the limit mask. (Refined 2026-12-09; see `16` §7.)
 
 Caveat: `04` earlier labeled PB3 "door? unused?". Firmware evidence makes PB3 a monitored
 safety/alarm input, but the TB67S109AFTG `nALM` tie is **not yet proven** — see §9.

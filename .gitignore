@@ -33,3 +33,7 @@ spike/*
 # 2026-12-07). Public chip docs, not vendor-firmware artifacts (the clean-room
 # boundary targets vendor firmware; see AGENTS.md).
 *.pdf
+
+# Transient build-progress working doc (owner directive 2026-12-09: not
+# committed; session log lives there locally).
+docs/IMPLEMENTATION_PLAN.md
