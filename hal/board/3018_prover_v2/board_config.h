@@ -57,7 +57,9 @@
    Spec 04 §3 had PB4 — wrong for this board (PB4 = NJTRST, a JTAG pin, which
    is why it read "held HIGH" and never responded). PB2 is a plain GPIO (it also
    serves as BOOT1, irrelevant when BOOT0=0), so NO JTAG release is needed.
-   Bench-verify pending: ES should toggle in the pin report on actuation. */
+   Polarity owner-bench-verified 2026-12-10 (actuation test): ACTIVE-LOW — a
+   press pulls PB2 LOW (falling edge); rest is HIGH (pull-up). estop_gd32.c arms
+   EXTI2 falling-edge + treats pin-LOW as engaged. */
 #define BOARD_ESTOP_PORT   'B'
 #define BOARD_ESTOP_PIN    2
 /* Probe — PB3 (LQFP48 pin 39). Owner-traced + datasheet-confirmed (2026-12-07).
@@ -193,16 +195,18 @@
    $2/$3 runtime invert masks, so a physically inverted axis is correct out of
    the box and $2/$3 stay free for runtime tweaks (they combine on top). Bit
    position = grbl axis index (X_AXIS=0, Y_AXIS=1, Z_AXIS=2; asserted in
-   stepper_gd32.c). A14 (owner machine): Z direction is physically inverted
-   (TB67S109A CW/CCW wiring) -> Z dir inverted in firmware. NOTE: with this
-   knob set, do NOT also invert Z in the sender (Candle) — that double-inverts.
-   Bench-verify Z direction on the first motion test (motion-safety rule). */
+    stepper_gd32.c). A14 (owner machine): BOARD_Z_DIR_INVERTED was set to 1 on
+    the "Z physically inverted" (TB67S109A CW/CCW) assumption, but the owner's
+    2026-12-10 motion test observed Z inverted with that value, so it is flipped
+    to 0 (no firmware compensation). Re-bench-verify Z direction; if it still
+    reads inverted the cause is external (sender Z-invert or wiring), not this
+    knob. Keep the sender's Z-invert OFF. */
 #define BOARD_X_STEP_INVERTED  0
 #define BOARD_Y_STEP_INVERTED  0
 #define BOARD_Z_STEP_INVERTED  0
 #define BOARD_X_DIR_INVERTED   0
 #define BOARD_Y_DIR_INVERTED   0
-#define BOARD_Z_DIR_INVERTED   1   /* A14: Z dir physically inverted */
+#define BOARD_Z_DIR_INVERTED   0   /* A14: owner bench 2026-12-10 (was 1) */
 
 /* Axis-indexed invert masks (bit 0/1/2 = X/Y/Z), OR'd into settings $2/$3 by
    the stepper engine. Pure #defines -> host-testable (test_cpu_map). */

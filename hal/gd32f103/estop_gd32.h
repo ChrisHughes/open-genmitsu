@@ -1,15 +1,16 @@
 /*
   estop_gd32.h — E-stop (PB2) emergency-stop input for GD32F103.
 
-  The vendor firmware senses the E-stop on PB2 via EXTI line 2 (rising edge) and
-  reacts by stopping motion + latching an alarm until the operator releases and
-  clears it (spec 04 §3; docs/BENCH_DEBUGGING.md §3). grbl 1.1h has NO
+  The E-stop input on PB2 is ACTIVE-LOW (owner bench-verified 2026-12-10: a press
+  pulls PB2 LOW = falling edge; the board pull-up holds it HIGH at rest). The
+  reaction stops motion + latches an alarm until the operator releases and clears
+  it (spec 04 §3; docs/BENCH_DEBUGGING.md §3). grbl 1.1h has NO
   dedicated E-stop pin concept — its limit ISR only covers the limit pins and is
   compiled but inert on this port (no AVR PCINT; cpu_map_gd32.h). This module
   supplies the missing E-stop detection natively:
 
-    estop_init()  arm EXTI line 2 (rising edge) on PB2;
-    EXTI2_IRQHandler()  on a pressed edge, mc_reset() = grbl's system kill.
+    estop_init()  arm EXTI line 2 (falling edge) on PB2;
+    EXTI2_IRQHandler()  on a pressed (falling) edge, mc_reset() = grbl's kill.
 
   mc_reset() (grbl motion_control.c) sets EXEC_RESET, stops spindle/coolant and
   calls st_go_idle() to de-energise the motors; the reset loop then re-inits
@@ -23,9 +24,9 @@
 #ifndef ESTOP_GD32_H
 #define ESTOP_GD32_H
 
-/* Configure PB2 (BOARD_ESTOP_*) as EXTI line 2, rising-edge, and enable the
-   EXTI2 NVIC line. Call once at init (after board_init_io configured PB2 as a
-   pull-up input). Idempotent. */
+/* Configure PB2 (BOARD_ESTOP_*) as EXTI line 2, falling-edge (active-low press),
+   and enable the EXTI2 NVIC line. Call once at init (after board_init_io
+   configured PB2 as a pull-up input). Idempotent. */
 void estop_init(void);
 
 /* The Cortex-M3 vector for IRQ 9 (EXTI line 2). Declared here; the strong

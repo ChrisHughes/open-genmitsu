@@ -10,20 +10,23 @@
   pin concept at all (limits.c even warns against putting E-stop on the limit
   pins). So nothing ever observed PB2.
 
-  DESIGN (mirrors the vendor firmware, spec 04 §3 / docs/BENCH_DEBUGGING.md §3)
-  - Vendor senses E-stop on PB2 via EXTI line 2 (rising edge) and reacts by
-    stopping motion + latching an alarm until the operator releases + clears it
-    ("E-stop loop open => constant '[MSG:Estop is activated!]' ... $X clears").
-  - Bench-verified polarity (docs/bench_evidence.md): rest = 0, actuated = 1
-    (pull to 0 at rest, released to 1 by the pull-up on actuation). So E-stop
-    PRESSED = PB2 HIGH = a RISING edge.
-  - We replicate that: EXTI line 2 on PB2, rising-edge triggered. On the pressed
-    edge we call mc_reset() — grbl's system kill (motion_control.c): it sets
-    EXEC_RESET, stops spindle/coolant, and st_go_idle() de-energises the motors
-    when in a motion state. The reset loop then re-inits into STATE_ALARM
-    (homing enabled), which the operator clears with $X/$H. That is precisely the
-    documented "stop + latch + manual clear" behavior, and mc_reset() is the same
-    function grbl's own limit ISR calls from interrupt context, so the pattern is
+  DESIGN (owner bench-verified 2026-12-10: ACTIVE-LOW, press = FALLING edge)
+  - The operator's live actuation test on the machine showed the E-stop press
+    pulls PB2 LOW: rest = HIGH (held by the board pull-up), pressed = LOW (the
+    E-stop opto/driver pulls to GND on actuation). So the E-stop is ACTIVE-LOW:
+    PRESSED = PB2 LOW = a FALLING edge, RELEASED = PB2 HIGH.
+    NOTE: this supersedes the 2026-12-07 pin reading recorded in
+    docs/bench_evidence.md ("rest 0 / actuated 1, pressed = HIGH"), which did not
+    match the machine's real behavior. The owner's actuation test is authoritative
+    — that reading had the polarity backwards, which is why the e-stop only
+    tripped on release (the rising edge) instead of on press.
+  - We arm EXTI line 2 on PB2 FALLING-edge. On that edge estop_engaged() confirms
+    PB2 is LOW, then we call mc_reset() — grbl's system kill (motion_control.c):
+    it sets EXEC_RESET, stops spindle/coolant, and st_go_idle() de-energises the
+    motors when in a motion state. The reset loop then re-inits into STATE_ALARM
+    (homing enabled), which the operator clears with $X/$H. That is the documented
+    "stop + latch + manual clear" behavior, and mc_reset() is the same function
+    grbl's own limit ISR calls from interrupt context, so the pattern is
     established (and ISR-safe).
 
   CORRECTNESS NOTES
@@ -50,14 +53,15 @@
 static const gpio_port_t estop_port = (gpio_port_t)BOARD_ESTOP_PORT;
 static const uint32_t    estop_pin  = BOARD_ESTOP_PIN;
 
-/* True while the E-stop is engaged (pin reads its actuated level). Bench
-   polarity: rest 0 / actuated 1, so engaged == pin HIGH. */
+/* True while the E-stop is engaged (pin reads its actuated level). Owner-verified
+   polarity (2026-12-10): rest HIGH / pressed LOW (active-low), so engaged ==
+   pin LOW. */
 static bool estop_engaged(void)
 {
-  return gpio_read(estop_port, estop_pin);
+  return !gpio_read(estop_port, estop_pin);
 }
 
-/* Arm EXTI line 2 on the E-stop pin, rising-edge. Idempotent. */
+/* Arm EXTI line 2 on the E-stop pin, falling-edge (active-low press). Idempotent. */
 void estop_init(void)
 {
   /* AFIO: select the E-stop port for EXTI line 2. GD32 splits STM32's single
@@ -74,7 +78,7 @@ void estop_init(void)
      other EXTI line's selection. 0xFFFFF0FF masks out bits [11:8] only. */
   AFIO_EXTISS0 = (AFIO_EXTISS0 & 0xFFFFF0FFUL) | (sel << 8);
 
-  EXTI_RTEN |=  (1UL << 2);         /* rising edge triggers line 2            */
+  EXTI_FTEN |=  (1UL << 2);         /* falling edge triggers line 2           */
   EXTI_PD   =   (1UL << 2);         /* clear any stale pending BEFORE enabling */
   EXTI_INTEN |= (1UL << 2);         /* unmask line 2 interrupt                 */
 
@@ -97,8 +101,8 @@ void EXTI2_IRQHandler(void)
        re-inits into STATE_ALARM; operator clears with $X/$H. */
     mc_reset();
   }
-  /* else: the line fired on a falling edge (e.g. the operator released) or a
-     spurious pending — nothing to do; re-armed for the next rising edge. */
+  /* else: spurious pending (pin already back HIGH) — nothing to do; re-armed for
+     the next falling (pressed) edge. */
 
   __asm volatile ("msr PRIMASK, %0" :: "r" (primask) : "memory");
 }

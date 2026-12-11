@@ -8,7 +8,7 @@
   verifies the E-stop arming:
 
     - EXTI line 2 selected to the E-stop port (AFIO_EXTISS0 EXTI2_SS, PB2=0b0001)
-    - rising-edge trigger armed (EXTI_RTEN bit 2), interrupt unmasked (INTEN bit 2)
+    - falling-edge trigger armed (EXTI_FTEN bit 2), interrupt unmasked (INTEN bit 2)
     - a stale pending cleared BEFORE arming (no spurious boot alarm)
     - the EXTI2 NVIC line enabled (IRQ 9, bank 0)
     - other EXTI lines / AFIO fields left untouched
@@ -49,6 +49,7 @@ uintptr_t og_test_nvic_base;
 #define REG_EXTI_INTEN  (*(volatile uint32_t *)(og_test_exti_base + 0x00UL))
 #define REG_EXTI_EVEN   (*(volatile uint32_t *)(og_test_exti_base + 0x04UL))
 #define REG_EXTI_RTEN   (*(volatile uint32_t *)(og_test_exti_base + 0x08UL))
+#define REG_EXTI_FTEN   (*(volatile uint32_t *)(og_test_exti_base + 0x0CUL))
 #define REG_EXTI_PD     (*(volatile uint32_t *)(og_test_exti_base + 0x14UL))
 #define REG_AFIO_EXTISS0 (*(volatile uint32_t *)(og_test_afio_base + 0x08UL))
 #define REG_NVIC_ICPR0  (*(volatile uint32_t *)(og_test_nvic_base + 0x280UL))
@@ -89,8 +90,9 @@ int main(void)
   check((REG_AFIO_EXTISS0 & 0xFFFFF00FUL) == 0x00002001UL,
         "AFIO_EXTISS0 EXTI0/1/3_SS selections preserved (only EXTI2_SS touched)");
 
-  /* --- EXTI: rising edge + interrupt enabled on line 2 --- */
-  check((REG_EXTI_RTEN & (1UL << 2)) != 0, "EXTI_RTEN bit 2 set (rising edge)");
+  /* --- EXTI: falling edge + interrupt enabled on line 2 (active-low press) --- */
+  check((REG_EXTI_FTEN & (1UL << 2)) != 0, "EXTI_FTEN bit 2 set (falling edge)");
+  check((REG_EXTI_RTEN & (1UL << 2)) == 0, "EXTI_RTEN bit 2 clear (not rising-edge)");
   check((REG_EXTI_INTEN & (1UL << 2)) != 0, "EXTI_INTEN bit 2 set (interrupt enabled)");
   check((REG_EXTI_EVEN & (1UL << 2)) == 0, "EXTI_EVEN bit 2 clear (no event path)");
 
@@ -99,8 +101,8 @@ int main(void)
 
   /* --- Idempotence: a second estop_init() leaves the same state, no crash --- */
   estop_init();
-  check((REG_EXTI_RTEN & (1UL << 2)) != 0 && (REG_EXTI_INTEN & (1UL << 2)) != 0,
-        "estop_init() idempotent (re-arm keeps RTEN/INTEN set)");
+  check((REG_EXTI_FTEN & (1UL << 2)) != 0 && (REG_EXTI_INTEN & (1UL << 2)) != 0,
+        "estop_init() idempotent (re-arm keeps FTEN/INTEN set)");
 
   if (failures == 0) {
     printf("== test_estop_gd32: ALL PASS ==\n");
