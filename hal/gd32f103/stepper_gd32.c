@@ -51,6 +51,10 @@
 #include "stepper_gd32.h" /* TIM2/TIM3 timing core: st_gd32_pulse_ticks() */
 #include "rate_trace_gd32.h" /* DBG_RATE_TRACE: on-wire step-rate snapshot (diagnostic only) */
 
+#ifdef DBG_RATE_TRACE
+volatile rate_trace_dbg_t rate_trace_dbg; // Deep-dive segment inputs (written by st_prep_buffer).
+#endif
+
 
 // Some useful constants. (Verbatim from grbl stepper.c.)
 #define DT_SEGMENT (1.0/(ACCELERATION_TICKS_PER_SECOND*60.0)) // min/segment
@@ -410,6 +414,7 @@ void TIM2_IRQHandler(void)
         rate_trace_snap.arr   = st.exec_segment->cycles_per_tick - 1; // = TIM2_ARR as written
         rate_trace_snap.psc   = (uint8_t)TIM2_PSC;                    // confirm 0 on the wire
         rate_trace_snap.amass = st.exec_segment->amass_level;
+        rate_trace_snap.n_step = st.exec_segment->n_step; // executed segment's step count
         rate_trace_has = 1;
       #endif
       // If the new segment starts a new planner block, initialize stepper variables and counters.
@@ -999,7 +1004,26 @@ void st_prep_buffer()
     float inv_rate = dt/(last_n_steps_remaining - step_dist_remaining); // Compute adjusted step rate inverse
 
     // Compute CPU cycles per step for the prepped segment. (F_CPU=72MHz -> 72 MHz timer ticks.)
-    uint32_t cycles = ceil( (TICKS_PER_MICROSECOND*1000000*60)*inv_rate ); // (cycles/step)
+    // PORT FIX (~172x step-rate bug, the buzz/clunk): grbl evaluates this constant in 32-bit int
+    // math, i.e. F_CPU*60 = 4.32e9 at 72MHz, which overflows uint32 and wraps to 25,032,704. AVR's
+    // 16MHz gives 9.6e8 (fits), so stock grbl never trips it. A double literal keeps it exact.
+    uint32_t cycles = ceil( (TICKS_PER_MICROSECOND*1000000.0*60.0)*inv_rate ); // (cycles/step)
+
+    #ifdef DBG_RATE_TRACE
+    // Deep-dive: snapshot the segment inputs to localize the ~170x rate error.
+    rate_trace_dbg.step_per_mm_x1000  = (uint32_t)(prep.step_per_mm*1000.0f);
+    rate_trace_dbg.max_speed_x1000    = (uint32_t)(prep.maximum_speed*1000.0f);
+    rate_trace_dbg.prog_rate_x1000    = (uint32_t)(pl_block->programmed_rate*1000.0f);
+    rate_trace_dbg.rapid_rate_x1000   = (uint32_t)(pl_block->rapid_rate*1000.0f);
+    rate_trace_dbg.n_step             = (uint32_t)prep_segment->n_step;
+    rate_trace_dbg.dt_us              = (uint32_t)(dt*60000000.0f);
+    rate_trace_dbg.steps_remaining    = (uint32_t)prep.steps_remaining;
+    rate_trace_dbg.mm_remaining_x1000 = (uint32_t)(mm_remaining*1000.0f);
+    rate_trace_dbg.cycles             = cycles; // what the prep actually computed
+    rate_trace_dbg.denom_x1000        = (uint32_t)((last_n_steps_remaining - step_dist_remaining)*1000.0f);
+    rate_trace_dbg.head               = segment_buffer_head; // buffer write slot
+    rate_trace_dbg.tail               = segment_buffer_tail; // ISR read slot
+    #endif
 
     #ifdef ADAPTIVE_MULTI_AXIS_STEP_SMOOTHING
       // Compute step timing and multi-axis smoothing level.

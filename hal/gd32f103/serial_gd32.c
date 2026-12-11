@@ -154,6 +154,12 @@ static void rt_put(uint32_t v) {
   while (i) { serial_write((uint8_t)b[--i]); }
 }
 static void rt_str(const char *s) { while (*s) { serial_write((uint8_t)*s++); } }
+static void rt_putf1000(uint32_t v) { // print v/1000 with 3 decimal places
+  rt_put(v / 1000u); rt_str(".");
+  uint32_t f = v % 1000u;
+  if (f < 10u) { rt_str("00"); } else if (f < 100u) { rt_str("0"); }
+  rt_put(f);
+}
 static void rate_trace_emit(void) {
   rate_trace_t s = rate_trace_snap;   // stable local copy for formatting
   if (!rate_trace_has) { rt_str("RT idle (no motion yet)\r\n"); return; }
@@ -165,6 +171,20 @@ static void rate_trace_emit(void) {
   rt_str(" psc=");   rt_put(s.psc);
   rt_str(" am=");    rt_put(s.amass);
   rt_str(" hz=");    rt_put(hz);
+  rate_trace_dbg_t d = rate_trace_dbg; // stable local copy (written by st_prep_buffer)
+  rt_str(" spm=");  rt_putf1000(d.step_per_mm_x1000);   // step_per_mm
+  rt_str(" spd=");  rt_putf1000(d.max_speed_x1000);     // cruise speed (mm/min)
+  rt_str(" pr=");   rt_putf1000(d.prog_rate_x1000);     // programmed_rate (mm/min)
+  rt_str(" rr=");   rt_putf1000(d.rapid_rate_x1000);    // rapid_rate clamp ceiling
+  rt_str(" nst=");  rt_put(d.n_step);                   // steps in segment
+  rt_str(" dt_us="); rt_put(d.dt_us);                   // segment time (us)
+  rt_str(" sr=");   rt_put(d.steps_remaining);          // steps remaining in block
+  rt_str(" mm=");   rt_putf1000(d.mm_remaining_x1000);  // mm remaining in block
+  rt_str(" cyc=");  rt_put(d.cycles);                   // cycles the prep computed
+  rt_str(" den=");  rt_putf1000(d.denom_x1000);         // inv_rate denominator
+  rt_str(" enst="); rt_put(s.n_step);                   // EXECUTED segment n_step
+  rt_str(" hd=");   rt_put(d.head);                     // buffer write slot at prep
+  rt_str(" tl=");   rt_put(d.tail);                     // ISR read slot at prep
   rt_str("\r\n");
 }
 #endif

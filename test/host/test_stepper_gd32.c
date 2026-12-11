@@ -108,12 +108,44 @@ static void test_step_rate_invariants(void)
   CHECK(1, "invariant sweep completed (cpt 1..300000)");
 }
 
+/* Regression — the ~172x step-rate bug (buzz/clunk), fixed in stepper_gd32.c.
+   grbl computes the cycles/step constant as (TICKS_PER_MICROSECOND*1000000*60)
+   in 32-bit integer math. At F_CPU=72MHz that is 4.32e9, which overflows uint32
+   and wraps to 25,032,704 — every step ~172x too fast. AVR's 16MHz gives 9.6e8
+   (fits), so stock grbl never trips it; the GD32 port must not inherit the 32-bit
+   constant. stepper_gd32.c forces a double literal. This pins the overflow, the
+   fix, and replays the bench RT-trace numbers (uint32_t operands so the 64-bit
+   host reproduces the 32-bit wrap exactly). */
+static uint32_t ceil_u32(double x) { uint32_t t = (uint32_t)x; return ((double)t < x) ? t + 1u : t; }
+static void test_cycles_constant_overflow(void)
+{
+  printf("test_cycles_constant_overflow\n");
+
+  uint32_t tpu   = (uint32_t)STEPPER_TIM_CLK_MHZ;     /* 72 ticks/us, as in firmware */
+  uint32_t buggy = tpu * 1000000u * 60u;              /* 32-bit int math: wraps */
+  double   fixed = (double)tpu * 1000000.0 * 60.0;    /* double literal: exact */
+
+  CHECK(buggy == 25032704u,           "buggy 32-bit constant wraps to 25,032,704");
+  CHECK(fixed == 4.32e9,              "fixed double constant = 4.32e9 (exact @72MHz)");
+  CHECK(fixed > 170.0 * (double)buggy, "wrap under-counts the rate by ~172x (matches bench)");
+
+  /* Bench RT-trace inputs: dt=10083 us, inv_rate denominator=80.687 steps.
+     inv_rate = dt[min]/denom. Fixed -> ~8998 cycles (~8.0 kHz, correct);
+     buggy   -> 53 cycles (1.36 MHz, the measured bad rate). */
+  float inv_rate = (10083e-6f / 60.0f) / 80.687f;     /* min/step */
+  CHECK(ceil_u32(fixed * inv_rate) >= 8900u && ceil_u32(fixed * inv_rate) <= 9100u,
+        "fixed formula -> ~8998 cycles (correct ~8 kHz)");
+  CHECK(ceil_u32((double)buggy * inv_rate) == 53u,
+        "buggy formula -> 53 cycles (reproduces bench RT trace)");
+}
+
 int main(void)
 {
   test_clock();
   test_pulse_ticks();
   test_step_rate_basic();
   test_step_rate_invariants();
+  test_cycles_constant_overflow();
 
   printf("\n%s: %d checks, %d failed\n",
          g_failed ? "FAIL" : "PASS", g_checks, g_failed);
