@@ -1,0 +1,213 @@
+/*
+  sd_gd32.c — SD / SDHC card driver over SPI2 (read-only). See sd_gd32.h.
+
+  SPI protocol notes (SD Physical Layer Simplified Spec, SPI mode):
+   - Command = 6 bytes on MOSI while CS low: 0x40|cmd, arg[31..24..8..0],
+     CRC7<<1|stop. Response: the card holds MISO low until it answers (up to
+     8 bytes of 0xFF padding = Ncr); we clock 0xFF until a non-0xFF byte (the
+     response start bit) appears, then read the response bytes.
+   - R1 = 1 byte (status). R7 (CMD8) = R1 + 4 bytes. R3 (CMD58/OCR) = R1 + 4.
+   - Data read (CMD17): after R1==0, the card sends a data token 0xFE, then
+     512 data bytes + 2 CRC bytes, then busy (MISO low) until programmed.
+
+  Init clock is <= 400 kHz (SPI_PSC_128 = 281 kHz @ 36 MHz PCLK1) per the SD
+  spec; we switch to the data-phase clock (SPI_PSC_8 = 4.5 MHz) once the card is
+  active. Read-only: no CMD24/25, no write path (spec 10 §4-item-9 boundary).
+
+  Part of open-genmitsu. GPLv3.
+*/
+#include "gd32f103.h"
+#include "spi_gd32.h"
+#include "sd_gd32.h"
+
+static sd_info_t g_sd;
+
+/* Response wait: the card may pad with up to 8 bytes of 0xFF (Ncr) before the
+   start bit. Clock 0xFF until a non-0xFF byte arrives or we time out. */
+#define SD_RESP_TIMEOUT 0x80000u
+static uint8_t sd_resp_byte(void)
+{
+  uint32_t t = SD_RESP_TIMEOUT;
+  uint8_t b;
+  do { b = spi2_xfer(0xFFu); } while (b == 0xFFu && --t);
+  return b;                       /* 0xFF == timeout */
+}
+
+/* Send one command (CS toggled high->low for a clean slate) and return the
+   first response byte (R1) or 0xFF on timeout. */
+static uint8_t sd_cmd(uint8_t cmd, uint32_t arg, uint8_t crc)
+{
+  spi2_cs(false);
+  spi2_xfer(0xFFu);
+  spi2_cs(true);
+  spi2_xfer((uint8_t)(0x40u | cmd));
+  spi2_xfer((uint8_t)(arg >> 24));
+  spi2_xfer((uint8_t)(arg >> 16));
+  spi2_xfer((uint8_t)(arg >> 8));
+  spi2_xfer((uint8_t)arg);
+  spi2_xfer(crc);
+  return sd_resp_byte();
+}
+
+/* CMD55 + ACMD41 (the application-specific command wrapper). Returns ACMD41's
+   R1 or 0xFF. */
+static uint8_t sd_acmd41(uint32_t arg)
+{
+  sd_cmd(55, 0, sd_cmd_crc(55, 0));      /* CMD55 -> R1 (ignored) */
+  return sd_cmd(41, arg, sd_cmd_crc(41, arg));
+}
+
+int sd_init(void)
+{
+  g_sd.initialized = 0;
+  g_sd.sdhc = 0;
+  g_sd.type = 0;
+  g_sd.ocr = 0;
+
+  spi2_init(SPI_PSC_128);          /* ~281 kHz init clock (SD spec <= 400 kHz) */
+  spi2_cs(true);
+  for (int i = 0; i < 10; i++) { spi2_xfer(0xFFu); }   /* >= 80 clocks, CS high */
+
+  /* CMD0 GO_IDLE_STATE until the card reports idle (R1 bit0 == 1). */
+  int idle = 0;
+  for (int i = 0; i < 20; i++) {
+    uint8_t r1 = sd_cmd(0, 0, sd_cmd_crc(0, 0));
+    if (r1 != 0xFFu && (r1 & 0x01u)) { idle = 1; break; }
+  }
+  if (!idle) { return SD_ERR_NOCARD; }
+
+  /* CMD8 SEND_IF_COND (arg 0x1AA = 2.7-3.6V, check pattern 0xAA). A valid R7
+     with check pattern 0xAA => the card understands CMD8 (SDHC/SDXC candidate;
+     confirmed by CCS below). No response => SDSC v1 or MMC. */
+  g_sd.sdhc = 0;
+  uint8_t r1 = sd_cmd(8, 0x1AA, sd_cmd_crc(8, 0x1AA));
+  if (r1 != 0xFFu) {
+    uint8_t r7[4];
+    spi2_read(r7, 4);
+    /* R7 layout (MSB-first): r7[0]=bits31:24 .. r7[3]=bits7:0. Check pattern =
+       R7[7:0] = r7[3]; voltage-accepted = R7[11:8] = r7[2] & 0x0F. */
+    uint8_t check = r7[3];
+    uint8_t volt  = (uint8_t)(r7[2] & 0x0Fu);
+    if ((check & 0xFFu) == 0xAAu && volt == 0x1u) {
+      g_sd.sdhc = 1;               /* tentative; CCS decides below */
+    }
+  }
+
+  /* ACMD41 power-up loop: HCS=1 (arg bit30) for an SDHC candidate, else 0.
+     R1 bit0 == 0 => the card is ready (OCR valid). Up to ~1 s per the SD spec;
+     we cap the retry count generously (each round is a few hundred us at
+     281 kHz). */
+  uint32_t arg = g_sd.sdhc ? 0x40000000u : 0x00000000u;
+  int powered = 0;
+  for (int i = 0; i < 8000; i++) {
+    uint8_t a = sd_acmd41(arg);
+    if (a != 0xFFu && (a & 0x01u) == 0) { powered = 1; break; }
+  }
+  if (!powered) { return SD_ERR_NOCARD; }
+
+  if (g_sd.sdhc) {
+    /* CMD58 READ_OCR: read the 4-byte OCR; CCS = OCR bit 30. */
+    sd_cmd(58, 0, sd_cmd_crc(58, 0));
+    uint8_t ocr[4];
+    spi2_read(ocr, 4);
+    g_sd.ocr = ((uint32_t)ocr[0] << 24) | ((uint32_t)ocr[1] << 16)
+             | ((uint32_t)ocr[2] << 8) | (uint32_t)ocr[3];
+    g_sd.sdhc = (g_sd.ocr & (1UL << 30)) ? 1 : 0;   /* CCS bit 30 */
+    g_sd.type = g_sd.sdhc ? SD_TYPE_SDHC : SD_TYPE_SDSC;
+  } else {
+    /* SDSC v2 (CMD8 seen but no CCS) or v1/MMC. CMD16 = 512 for SDSC. */
+    sd_cmd(16, 512, sd_cmd_crc(16, 512));
+    sd_cmd(58, 0, sd_cmd_crc(58, 0));               /* OCR (optional, for info) */
+    uint8_t ocr[4];
+    spi2_read(ocr, 4);
+    g_sd.ocr = ((uint32_t)ocr[0] << 24) | ((uint32_t)ocr[1] << 16)
+             | ((uint32_t)ocr[2] << 8) | (uint32_t)ocr[3];
+    g_sd.type = SD_TYPE_SDSC;
+  }
+
+  /* Data-phase clock (4.5 MHz) and leave the card deselected. */
+  spi2_set_psc(SPI_PSC_8);
+  spi2_cs(true);
+  g_sd.initialized = 1;
+  return SD_ERR_NONE;
+}
+
+int sd_read_block(uint32_t block, uint8_t *buf)
+{
+  if (!g_sd.initialized) { return SD_ERR_NOCARD; }
+  uint32_t addr = sd_lba(block, g_sd.sdhc);
+  uint8_t r1 = sd_cmd(17, addr, sd_cmd_crc(17, addr));   /* CMD17 READ_SINGLE */
+  if (r1 != 0x00u) { return SD_ERR_CMD; }
+
+  /* Wait for the data token 0xFE (the card may pad 0xFF first). */
+  uint32_t t = SD_RESP_TIMEOUT;
+  uint8_t token;
+  do { token = spi2_xfer(0xFFu); } while (token == 0xFFu && --t);
+  if (token != 0xFEu) { return SD_ERR_DATA; }
+
+  spi2_read(buf, 512);
+  spi2_xfer(0xFFu);                    /* data CRC (2 bytes; not verified here) */
+  spi2_xfer(0xFFu);
+
+  /* Wait out the card's programming busy (MISO held low until ready). */
+  t = SD_RESP_TIMEOUT;
+  uint8_t b;
+  do { b = spi2_xfer(0xFFu); } while (b == 0x00u && --t);
+  return SD_ERR_NONE;
+}
+
+int sd_read_blocks(uint32_t block, uint8_t *buf, uint32_t nblocks)
+{
+  for (uint32_t i = 0; i < nblocks; i++) {
+    int rc = sd_read_block(block + i, buf + (size_t)i * 512u);
+    if (rc != SD_ERR_NONE) { return rc; }
+  }
+  return SD_ERR_NONE;
+}
+
+const sd_info_t *sd_get_info(void) { return &g_sd; }
+
+/* ---- Pure helpers (host-unit-tested) ---- */
+
+uint8_t sd_crc7(const uint8_t *data, uint32_t len)
+{
+  uint8_t crc = 0;
+  for (uint32_t i = 0; i < len; i++) {
+    uint8_t b = data[i];
+    for (int j = 7; j >= 0; j--) {
+      uint8_t bit = (uint8_t)(((crc >> 6) ^ ((b >> j) & 1u)) & 1u);
+      crc = (uint8_t)((crc << 1) & 0x7Fu);
+      if (bit) { crc ^= 0x09u; }        /* x^7 + x^3 + 1 */
+    }
+  }
+  return crc;
+}
+
+uint16_t sd_crc16(const uint8_t *data, uint32_t len)
+{
+  uint16_t crc = 0xFFFFu;
+  for (uint32_t i = 0; i < len; i++) {
+    crc ^= (uint16_t)((uint16_t)data[i] << 8);
+    for (int j = 0; j < 8; j++) {
+      if (crc & 0x8000u) { crc = (uint16_t)((crc << 1) ^ 0x1021u); }
+      else               { crc = (uint16_t)(crc << 1); }
+    }
+  }
+  return crc;
+}
+
+uint8_t sd_cmd_crc(uint8_t cmd, uint32_t arg)
+{
+  uint8_t frame[5];
+  frame[0] = (uint8_t)(0x40u | cmd);
+  frame[1] = (uint8_t)(arg >> 24);
+  frame[2] = (uint8_t)(arg >> 16);
+  frame[3] = (uint8_t)(arg >> 8);
+  frame[4] = (uint8_t)arg;
+  return (uint8_t)((sd_crc7(frame, 5) << 1) | 1u);
+}
+
+uint32_t sd_lba(uint32_t block, int sdhc)
+{
+  return sdhc ? block : (block << 9);   /* SDSC uses byte addressing (x512) */
+}
