@@ -37,3 +37,8 @@ spike/*
 # Transient build-progress working doc (owner directive 2026-12-09: not
 # committed; session log lives there locally).
 docs/IMPLEMENTATION_PLAN.md
+
+# Dirty-agent disassembly artifact — clean-room boundary (AGENTS.md hard rule 2:
+# no vendor-decompiled material in this publishable repo). Untracked 2026-12-12
+# per owner; kept locally only.
+docs/DIRTY_AGENT_QUESTIONS.md
