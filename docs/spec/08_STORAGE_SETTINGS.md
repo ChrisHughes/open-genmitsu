@@ -84,11 +84,15 @@ Consequence: keeping grbl's `settings.c` verbatim (D-2) yields the correct
   settings survive SD-card updates.
 - `0x0801F108` is a separate **update flag word** (referenced via bootloader pointer
   tables at 0x08003480/0x0800BE0C/0x08014C74/0x08014CDC; currently `0xFFFFFFFF`).
-  **Dirty-agent pass (Q13/A8): no app-side code in the dump references 0x1F108** —
-  bootloader-side only. The spec-01 "RAM 0x2000002C alias" hypothesis is **not
-  supported**: 0x2000002C is the realtime detail-flag byte 3 (set by realtime
-  bytes 0x99–0x9F, cleared on reset). Rebuild may leave the word erased unless
-  bootloader-compat testing requires it.
+  **CLARIFICATION (dirty agent 2026-12-10, per Section A + §H/S5):** resolved as
+  **bootloader-only** — no app-side code writes it, and the app has no reset path
+  that could use it (the app's only AIRCR writer never sets SYSRESETREQ/VECTRESET).
+  The two app-region addresses listed above (0x08014C74/0x08014CDC) are not
+  corroborated as 0x1F108 references by Section A and should be re-verified; treat
+  the flag as bootloader-internal ("Load Data!" screen path via `FUN_0800224C`).
+  The spec-01 "RAM 0x2000002C alias" hypothesis remains **unsupported**
+  (0x2000002C = realtime detail-flag byte 3). Rebuild may leave the word erased
+  unless bootloader-compat testing requires it.
 
 ## 4. Rebuild implications — DECIDED: behavioral parity (Option B), 2026-12-07
 

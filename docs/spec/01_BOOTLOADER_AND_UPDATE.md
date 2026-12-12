@@ -21,8 +21,14 @@
    | `0x0800508C` / `0x08005502` | file close / delete |
 2. **Found** → stream chunks to `0x08006800 + n*0x100` via `FUN_0800277C` → `FUN_080029F2`:
    - FMC: unlock `FUN_0800046E`, sector erase `FUN_080004F8`, halfword program `FUN_080029AA`,
-     lock `FUN_08000486`; IRQs disabled during write; length param in **halfwords**; multi-page
-     continuation path is buggy → keep writes within one 1 KB page (512 B chunks).
+     lock `FUN_08000486`; IRQs disabled during write; length param in **bytes** at the
+     `FUN_0800277C` boundary (halfwords internally). ~~Multi-page continuation path is
+     buggy~~ **CORRECTION (dirty agent 2026-12-10): the multi-page continuation path is
+     DEAD CODE in the vendor flow** — the updater always passes 256 B chunks to
+     256 B-aligned destinations, so `FUN_080029F2` never crosses a 1 KB page
+     (`uVar1 = min(128, 512−uVar4) = 128` always). The param_1-drift/skip quirk is real
+     code but unreachable; bench 35.5 KB successes are consistent. Keep "single-page
+     writes" as rebuild guidance only. Evidence: `17_SD_FILE_IO_AND_UPLOAD.md` §9.
    - Verify: word@`0x08006804` top byte == `0x08` **only** (no CRC/size/signature).
    - `FUN_080027DE`: check word@`0x6800` & 0x2FFE0000 == 0x20000000, set MSP, jump to app.
    - Delete `firmware.bin` from SD; report "Update completed".
@@ -30,8 +36,11 @@
 
 ## 3. Update image contract (rebuild must honor or supersede)
 
-- `firmware.bin` = **app region only** (bytes `[0x6800:]`), FAT16/32, exact lowercase name,
-  SD root. Stock image size 97,280 B (covers `0x6800–0x1E400`).
+- `firmware.bin` = **app region only** (bytes `[0x6800:]`), FAT12/16/32, SD root.
+  ~~exact lowercase name~~ **CORRECTION (dirty agent 2026-12-10): the name match is
+  8.3 and CASE-INSENSITIVE** — `FUN_080043A4` uppercases a–z while tracking case
+  bits; `FIRMWARE.BIN`/`Firmware.Bin`/`firmware.bin` all match. "Lowercase" was
+  convention, not enforcement. Stock image size 97,280 B (covers `0x6800–0x1E400`).
 - SD slot exists only on the Offline Controller; mainboard has none.
 - Self-healing: bootloader never overwritten; interrupted update retries from SD next boot.
 

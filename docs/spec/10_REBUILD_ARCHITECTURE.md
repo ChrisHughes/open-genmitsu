@@ -41,7 +41,8 @@ open3018/                      (name TBD; no "Genmitsu" trademark)
   drivers/
     usart1.c                   grbl serial
     sd_fat/                    SD + FAT16/32 (open implementation or pinned permissive lib)
-    lcd_panel/                 offline controller LCD + keypad driver  (transport = USART3 PB10/PB11, `07`; panel byte protocol TBD)
+    lcd_panel/                 offline controller LCD + keypad driver (transport = GPIO/bit-bang
+                               HC245 bus + ST7735-class TFT; NOT USART3 — see `18`; USART3 auth vestigial)
   features/
     spindle.c                  PWM + stop SM + direction relay mapping (config: none/laser/relay)
     update/                    SD auto-update (stock-compatible contract + CRC) + $B ROM jump
@@ -76,6 +77,18 @@ open3018/                      (name TBD; no "Genmitsu" trademark)
    trigger) + USART1 image-write protocol (stm32flash-compatible or own framed protocol
    with CRC); must coexist with the vendor bootloader on existing units (write app region
    only) and work on our own bootloader on new units.
+9. **Remote file-send / app-side SD writes: DEFERRED (owner decision, 2026-12-10).**
+   Not in pass 1. Rationale: (a) **flash budget** — only ~13.6 KB free (§5); the stock
+   app's `f_write` is dead code (zero callers), so re-enabling remote writes means pulling
+   in the full write path (`f_write`→`disk_write`→CMD24/25+CRC, cluster alloc) plus a
+   transfer protocol; (b) **real-time safety** — SD writes are slow/bursty and must never
+   run in a latency-sensitive context; stock deliberately keeps the app **read-only** and
+   does all SD mutation in the **bootloader** (IRQs off, machine idle); (c) **no parity** —
+   the wire has no file-transfer mode (spec `17` §5) and ESP32 `ft`/`be` target the unit's
+   *own* SD slot, so this is a net-new feature, not a rebuild target. **Pass-1 SD scope =
+   read-only** (browser + SD run) + **bootloader-driven `firmware.bin` update only**.
+   Remote file-send is a **labeled future experiment** ("pushing the limits of the
+   hardware"); if revisited, buffer to a separate area and write only at machine-idle.
 
 ## 4b. Configurability & modularity policy (user requirement, 2025-12-06)
 

@@ -57,14 +57,22 @@ driver, not a stock open-source display library. Rebuild: pin a permissive ST773
 driver (TFT_eSPI / Adafruit class) + font pack instead; stock-library identification
 is a nice-to-have only (visual traits pending from operator).
 
-## 2. Architecture (hypothesis, to verify)
+## 2. Architecture — **CORRECTED (2026-12-10): the panel is GPIO/bit-bang, NOT a UART terminal**
 
-- The panel is a **dumb terminal**: it renders menus locally and sends requests; the
-  mainboard is a state server. Evidence: `FUN_0800F49A` (event processor, 1126 B) and
-  `FUN_0800F946` (state applier, 544 B) sit between the UART RX path and the GRBL core;
-  `FUN_0800F6F6` parses inbound panel packets.
-- Jog/probe/spindle commands from the panel are translated into standard GRBL calls
-  (`$J` jog, probe cycle, spindle speed) rather than a parallel motion stack.
+- ~~"dumb terminal" + `FUN_0800F6F6` parses inbound panel packets~~ **PHANTOM /
+  WRONG.** `FUN_0800F6F6` does not exist in the firmware, and there is no inbound
+  panel-packet parser. The offline panel is driven **directly by the mainboard over
+  GPIO / a bit-banged bus** (HC245 transceiver + ST7735-class display IC), not as a
+  serial terminal.
+- The real UI processor is `FUN_0800FB9C` (main-loop UI dispatcher): it reads the
+  key byte from `*0x…E03C` (current) vs `*…E040` (prev, edge detect), keeps the UI
+  mode word, and calls the per-mode handlers `FUN_0800D9CC` (mode 1),
+  `FUN_0800DDF0` (mode 2), `FUN_0800E390` (mode 5 jog). `FUN_0800F49A` = machine-status
+  → `[MSG:*]`/banner printer; `FUN_0800F946` = state applier. See
+  `18_OFFLINE_PANEL_LCD_AND_KEYS.md` for the full map.
+- Jog/probe/spindle commands are translated into standard GRBL calls (`$J` jog via
+  `FUN_08019704` formatter → `FUN_080121BA` push, probe cycle, spindle speed) rather
+  than a parallel motion stack.
 
 ## 3. Transport — **USART3 resolved (2025-12-05)**
 

@@ -3,6 +3,62 @@
 Measurements backing spec/AGENTS claims (hard rule #1: evidence or it didn't happen).
 Newest first. Each entry: date, method, raw capture, what it proves.
 
+## 2026-12-11 — Offline panel FIRST LIGHT: ST7735S color bars + all 9 keys measured on the analog ladder
+
+**Method:** SD update of `build/paneltest/firmware.bin` via the stock bootloader; owner bench,
+/dev/cu.usbserial-210 @ 115200. Read-only image (no motion, no SD write, no board-IO init).
+
+**Result:** the color-bar test pattern is **visible on the ST7735S**, and all nine panel keys read
+cleanly on ADC0 ch8 (PB0):
+
+| Key | ADC (12-bit) | Key | ADC | Key | ADC |
+|---|---|---|---|---|---|
+| BACK/ENTER | ~809 | SELECT | ~1206 | STEP | ~1652 |
+| Z− | ~2049 | Z+ | ~2447 | X+ | ~2814 |
+| X− | ~3259 | Y− | ~3660 | Y+ | ~4095 |
+
+**Proves:**
+- **LCD path works end-to-end** (SPI2 + CS=PB12/DC=PB9 + ST7735S init incl. SLPOUT + RAMWR fill).
+  The two first-light bugs — missing SLPOUT (dark panel) and the unbounded ADC-calibration wait on
+  the medium-density GD32F103CB (boot hang) — are confirmed **fixed on silicon**.
+- **Keypad = PB0 analog resistor ladder** (spec 18 §3.3 RESOLVED): nine distinct, well-separated
+  taps on a ~410-count, 10-tap divider (keys on taps 2..10; Y+ at full-scale 4095). Encoded as the
+  pure, host-tested decode `features/keypad.c` + board table `board_panel.h` (16/16 host checks).
+
+## 2026-12-11 — SD-read stack BENCH-PROVEN end-to-end on the real card (CRC-7 + MBR-partition fixes); FAT12 mount + root enumeration on hardware
+
+**Method:** SD update of `build/sdtest/firmware.bin` (5,340 B) via the stock bootloader;
+captured on /dev/cu.usbserial-10 @ 115200. Read-only image (no motion, no SD write).
+Card: a real ~1 GB SDSC microSD (MBR-partitioned, FAT12) in the offline panel's slot.
+
+**Raw capture (owner bench, 2026-12-11 17:12:58):**
+
+```
+GD32F103 @ 72 MHz | SD SPI2 CS=PB1 SCK/MISO/MOSI=PB13/14/15 | READ-ONLY
+[crc] CMD0=0x00000095 (want 0x95)  CMD8=0x00000087 (want 0x87)  -> PASS
+[sd] init...
+[sd] OK: type=4 SDSC (byte)  OCR=0x80FF8000
+[fat] mounted: FAT12  sectors=1929991  (~942K)
+[fat] root directory:
+  GENMIT~1.PDF   10333604 B
+  INSTAL~1.MP4   6814503 B
+[fat] end of list
+[sd] 'r' re-enumerate | heartbeat 1 s
+```
+
+**Proves:**
+- **CRC-7 fix confirmed on silicon:** CMD0→0x95 / CMD8→0x87 (was 0x01/0xF5 before the
+  `crc>>7`→`crc>>6` feedback-bit fix). The SD command-CRC path is correct on the wire.
+- **SD init works on the real card:** SDSC (type 4, byte-addressing), OCR 0x80FF8000.
+- **MBR-partition mount works:** the card is MBR-partitioned (sector 0 = partition table);
+  `sdfat_mount`'s super-floppy-then-MBR fallback located the FAT12 partition and mounted it
+  (1,929,991 sectors ≈ 942 MB), and root enumeration returned correct 8.3 names + sizes.
+  This is the exact path a real (non-super-floppy) SD card takes.
+- Closes the 2026-12-10 SD-read milestone's bench item. Two rebuild defects (CRC-7 feedback
+  bit; MBR partition-offset handling) were found by this bench and fixed + host-tested
+  (sd_fat 44 checks, sd_gd32 CRC 3/3) — see IMPLEMENTATION_PLAN 2026-12-11.
+
+## 2026-12-08 — Spindle/laser PWM (PA8 / TIM1 CH1) BENCH-VERIFIED on real hardware; active-high polarity confirmed (INVERT=0)
 ## 2026-12-08 — Spindle/laser PWM (PA8 / TIM1 CH1) BENCH-VERIFIED on real hardware; active-high polarity confirmed (INVERT=0)
 
 **Method:** SD update of `build/spindletest/firmware.bin` (2,656 B — the M2(c)

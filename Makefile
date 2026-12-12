@@ -75,7 +75,7 @@ HAL_HDRS   := $(wildcard hal/gd32f103/*.h) \
 BOARD_HDRS := $(wildcard hal/board/*/*.h)
 GRBL_HDRS  := $(wildcard grbl/grbl/*.h)
 
-.PHONY: all test size stepper spindle eeprom banner iotest spindletest firmware firmware_rt clean
+.PHONY: all test size stepper spindle eeprom banner iotest spindletest paneltest firmware firmware_rt clean
 all: test
 
 # ---- host unit tests (mocked HAL) ----
@@ -163,7 +163,54 @@ build/test_board_defaults: hal/board/3018_prover_v2/board_defaults.c \
 	  -include hal/gd32f103/cpu_map_gd32.h \
 	  -o $@ test/host/test_board_defaults.c hal/board/3018_prover_v2/board_defaults.c
 
-test: build/test_air_assist build/test_gpio_pure build/test_cpu_map build/test_stepper_gd32 build/test_spindle_gd32 build/test_serial_gd32 build/test_eeprom_gd32 build/test_board_defaults build/test_estop_gd32
+# sd_gd32.c CRC helpers (pure arithmetic). The only external deps of sd_gd32.c
+# are the spi2_* API, stubbed in the test so it links on the host (the
+# test_eeprom_gd32 pattern). Regression-guards the CRC-7 feedback bit (crc>>6).
+build/test_sd_crc: hal/gd32f103/sd_gd32.c hal/gd32f103/sd_gd32.h test/host/test_sd_crc.c
+	@mkdir -p build
+	$(CC_HOST) -std=c11 -Wall -Wextra -O2 -g -Ihal/gd32f103 -o $@ test/host/test_sd_crc.c hal/gd32f103/sd_gd32.c
+
+# Read-only FAT layer (offline-controller SD milestone). sd_fat.c is PURE (no
+# register/GPIO/board deps; the disk is an injected read callback), so it runs on
+# the host against malloc'd RAM-disk images: FAT12/16/32 mount + root enumerate
+# + case-insensitive open + multi-cluster chain read + bad-image rejection.
+build/test_sd_fat: drivers/sd_fat/sd_fat.c drivers/sd_fat/sd_fat.h test/host/test_sd_fat.c
+	@mkdir -p build
+	$(CC_HOST) -std=gnu11 -Wall -Wextra -O2 -g -Idrivers/sd_fat \
+	  -o $@ test/host/test_sd_fat.c drivers/sd_fat/sd_fat.c
+
+# ST7735S pure LCD driver (offline-panel milestone). st7735.c is PURE (no
+# register/GPIO/board deps; the SPI bus + CS/DC are injected callbacks), so it
+# runs on the host against a recording mock: init command stream, CASET/RASET
+# window addressing, RAMWR fill streaming + chunking, RGB565 encoding.
+build/test_st7735: drivers/st7735/st7735.c drivers/st7735/st7735.h test/host/test_st7735.c
+	@mkdir -p build
+	$(CC_HOST) -std=c11 -Wall -Wextra -O2 -g -Idrivers/st7735 \
+	  -o $@ test/host/test_st7735.c drivers/st7735/st7735.c
+
+# Panel analog keypad ladder decode (offline-panel milestone). keypad.c is PURE
+# (no register/GPIO/board deps; the ladder table is injected), so it runs on the
+# host against the board's measured tap table (board_panel.h): each tap decodes
+# to its key, and mid-gap / out-of-range readings decode to KEY_NONE.
+build/test_keypad: features/keypad.c features/keypad.h \
+                   hal/board/3018_prover_v2/board_panel.h test/host/test_keypad.c
+	@mkdir -p build
+	$(CC_HOST) -std=c11 -Wall -Wextra -O2 -g -Ifeatures -Ihal/board/3018_prover_v2 \
+	  -o $@ test/host/test_keypad.c features/keypad.c
+
+# Panel UI state machine (spec 19). Thin board-agnostic core (features/ui/) +
+# the concrete 3018 panel board module (features/ui_panel3018/). Both are PURE
+# (no register/GPIO/board/grbl deps; the render + action seams are injected), so
+# they run on the host against recording mocks: mode transitions, the DRO
+# keymap's action emissions, menu/prepare/settings navigation, status-bar/DRO.
+build/test_ui: features/ui/ui_types.h features/ui/ui.h features/ui/ui.c \
+               features/ui_panel3018/ui_panel3018.h features/ui_panel3018/ui_panel3018.c \
+               test/host/test_ui.c
+	@mkdir -p build
+	$(CC_HOST) -std=c11 -Wall -Wextra -Werror -O2 -g -Ifeatures -Ifeatures/ui -Ifeatures/ui_panel3018 \
+	  -o $@ test/host/test_ui.c features/ui/ui.c features/ui_panel3018/ui_panel3018.c
+
+test: build/test_air_assist build/test_gpio_pure build/test_cpu_map build/test_stepper_gd32 build/test_spindle_gd32 build/test_serial_gd32 build/test_eeprom_gd32 build/test_board_defaults build/test_estop_gd32 build/test_sd_fat build/test_sd_crc build/test_st7735 build/test_keypad build/test_ui
 	@echo "== running host unit tests =="
 	@./build/test_air_assist
 	@./build/test_gpio_pure
@@ -174,6 +221,11 @@ test: build/test_air_assist build/test_gpio_pure build/test_cpu_map build/test_s
 	@./build/test_eeprom_gd32
 	@./build/test_board_defaults
 	@./build/test_estop_gd32
+	@./build/test_sd_fat
+	@./build/test_sd_crc
+	@./build/test_st7735
+	@./build/test_keypad
+	@./build/test_ui
 
 # ---- ARM core size probe (compile-only; validates the lean budget) ----
 build/size/%.o: grbl/grbl/%.c $(GRBL_HDRS) $(HAL_HDRS)
@@ -371,6 +423,73 @@ steptest: $(STEPPLETEST_BUILD)/firmware.elf
 	@echo "== stepper step-path bench test firmware =="
 	@echo "  artifact: $(STEPPLETEST_BUILD)/firmware.bin  (drop on SD as firmware.bin)"
 	@sz=$$(stat -f%z $(STEPPLETEST_BUILD)/firmware.bin 2>/dev/null || echo 0); \
+	echo "  size: $$sz B / $(SLOT_BYTES) B slot"; \
+	if [ "$$sz" -le "$(SLOT_BYTES)" ]; then echo "  FITS app slot"; else echo "  OVER BUDGET"; fi
+
+# ---- SD-read bench test firmware (offline-controller milestone) ----
+# Minimal bootable image: UART + SPI2 + sd_gd32 (read-only) + the pure read-only
+# FAT layer; enumerates the card's root directory to serial. No grbl, no motion,
+# no board IO init, no SD write path. Validates the SD-read half before the LCD /
+# key work (blocked on the panel pin-map, ledger A13). Drop
+# build/sdtest/firmware.bin on the SD as firmware.bin.
+SDTEST_BUILD  := build/sdtest
+SDTEST_FLAGS  := -mcpu=cortex-m3 -mthumb -Os -std=gnu11 -g \
+                 -Ihal/gd32f103 -I$(BOARD_DIR) -Idrivers/sd_fat
+SDTEST_SRCS   := hal/gd32f103/startup_gd32f103.s \
+                 hal/gd32f103/system_gd32f103.c \
+                 hal/gd32f103/uart_gd32f103.c \
+                 hal/gd32f103/gpio_gd32f103.c \
+                 hal/gd32f103/spi_gd32.c \
+                 hal/gd32f103/sd_gd32.c \
+                 drivers/sd_fat/sd_fat.c \
+                 test/sdtest_main.c
+
+$(SDTEST_BUILD)/firmware.elf: $(SDTEST_SRCS) $(BANNER_LDS) $(HAL_HDRS)
+	@mkdir -p $(SDTEST_BUILD)
+	$(CC_ARM) $(SDTEST_FLAGS) -T$(BANNER_LDS) $(SDTEST_SRCS) \
+	  --specs=nano.specs -Wl,--gc-sections -Wl,-Map,$(SDTEST_BUILD)/firmware.map \
+	  -Wl,--print-memory-usage -o $@
+	$(OBJCOPY_ARM) -O binary $@ $(SDTEST_BUILD)/firmware.bin
+	$(SZ_ARM) $@
+
+sdtest: $(SDTEST_BUILD)/firmware.elf
+	@echo "== SD-read bench test firmware =="
+	@echo "  artifact: $(SDTEST_BUILD)/firmware.bin  (drop on SD as firmware.bin)"
+	@sz=$$(stat -f%z $(SDTEST_BUILD)/firmware.bin 2>/dev/null || echo 0); \
+	echo "  size: $$sz B / $(SLOT_BYTES) B slot"; \
+	if [ "$$sz" -le "$(SLOT_BYTES)" ]; then echo "  FITS app slot"; else echo "  OVER BUDGET"; fi
+
+# ---- Offline-panel LCD + keypad bench test firmware (M5 panel milestone) ----
+# Minimal bootable image: UART + shared SPI2 + ST7735S LCD + ADC0 keypad. Draws
+# a color-bar test pattern and reports the key-divider ADC on serial. No grbl,
+# no motion, no SD access, no board-IO init (stepper/e-stop untouched). Drop
+# build/paneltest/firmware.bin on the SD as firmware.bin.
+PANELTEST_BUILD := build/paneltest
+PANELTEST_FLAGS := -mcpu=cortex-m3 -mthumb -Os -std=gnu11 -g \
+                   -Ihal/gd32f103 -I$(BOARD_DIR) -Idrivers/st7735 -Ifeatures
+PANELTEST_SRCS  := hal/gd32f103/startup_gd32f103.s \
+                   hal/gd32f103/system_gd32f103.c \
+                   hal/gd32f103/uart_gd32f103.c \
+                   hal/gd32f103/gpio_gd32f103.c \
+                   hal/gd32f103/spi_gd32.c \
+                   hal/gd32f103/lcd_gd32.c \
+                   hal/gd32f103/adc_gd32.c \
+                   drivers/st7735/st7735.c \
+                   features/keypad.c \
+                   test/paneltest_main.c
+
+$(PANELTEST_BUILD)/firmware.elf: $(PANELTEST_SRCS) $(BANNER_LDS) $(HAL_HDRS) $(BOARD_HDRS)
+	@mkdir -p $(PANELTEST_BUILD)
+	$(CC_ARM) $(PANELTEST_FLAGS) -T$(BANNER_LDS) $(PANELTEST_SRCS) \
+	  --specs=nano.specs -Wl,--gc-sections -Wl,-Map,$(PANELTEST_BUILD)/firmware.map \
+	  -Wl,--print-memory-usage -o $@
+	$(OBJCOPY_ARM) -O binary $@ $(PANELTEST_BUILD)/firmware.bin
+	$(SZ_ARM) $@
+
+paneltest: $(PANELTEST_BUILD)/firmware.elf
+	@echo "== offline-panel LCD + keypad bench test firmware =="
+	@echo "  artifact: $(PANELTEST_BUILD)/firmware.bin  (drop on SD as firmware.bin)"
+	@sz=$$(stat -f%z $(PANELTEST_BUILD)/firmware.bin 2>/dev/null || echo 0); \
 	echo "  size: $$sz B / $(SLOT_BYTES) B slot"; \
 	if [ "$$sz" -le "$(SLOT_BYTES)" ]; then echo "  FITS app slot"; else echo "  OVER BUDGET"; fi
 

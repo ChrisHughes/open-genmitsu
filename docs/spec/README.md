@@ -28,15 +28,20 @@
 | `03_GCODE_MCODE_SPEC.md` | G/M-code parser behavior, modal state bytes, error codes | drafted from prior session; refine |
 | | `04_PINOUT_GPIO_MAP.md` | Complete GPIO/peripheral pin map | partial: PB10/PB11=USART3; step/limit pins need `.data` table resolve (Q2) |
 | | `05_SPINDLE_TIMERS.md` | Spindle PWM, timer usage, state machines | partial: IRQ map resolved (TIM2=stepper ISR, TIM3, TIM4, USART1/3 ISRs); PWM decode open (Q9) |
-| | `06_OFFLINE_CONTROLLER_UI.md` | Offline panel UI server: feature set, transport | transport resolved: USART3 PB10/PB11 + 32 B ring; protocol bytes still open (Q3) |
+| | `06_OFFLINE_CONTROLLER_UI.md` | Offline panel UI: feature set, transport | **CORRECTED 2026-12-10:** panel is **GPIO/bit-bang** (HC245 + ST7735-class TFT), NOT a UART terminal; phantom `FUN_0800F6F6` removed. Full map in `18` (Q3 resolved) |
 | | `07_SERIAL_PROTOCOL.md` | GRBL protocol + vendor extensions, realtime chars | status fragments resolved; `$J=` jog-injection found; realtime char table open (Q4) |
 | | `08_STORAGE_SETTINGS.md` | Settings persistence ($0–$132), EEPROM/flash layout | **RESOLVED**: 1 KB FMC page @0x0801E000, magic 0x0B + checksum, RAM mirror (Q1) |
-| | `09_WIRELESS_CONTROLLER.md` | ESP32 "wireless controller" image analysis; TX/RX sharing claim | resolved from strings: JSON-RPC TCP 10086 ↔ GRBL@115200 on shared control-header UART (Q7 partial) |
+| | `09_WIRELESS_CONTROLLER.md` | ESP32 "wireless controller" image analysis; TX/RX sharing claim | **CORRECTED 2026-12-10 (owner):** unit docks on **USB** (shares USART1) + has its **own SD slot**; "wifi module" header not populated; USART3 auth = vestigial, **do NOT implement** (Q7 resolved) |
 | `10_REBUILD_ARCHITECTURE.md` | open-genmitsu repo layout, module plan, feature additions (bootloader mode, ATC, host messaging) | budget resolved: ~13.6 KB free in app slot (Q8) |
 | `11_OPEN_QUESTIONS.md` | Unresolved questions and how each will be resolved | living: Q1, Q5, Q6, Q8 resolved; Q2, Q3, Q4, Q9 partial; assumptions ledger A1–A12 |
 | `12_UPSTREAM_INTEGRATION.md` | Fork point, seam policy, spec→upstream mapping | new 2025-12-06 |
 | `13_UI_UX_PLAN.md` | Offline panel: current behavior map + improvement plan | new 2025-12-06 |
 | `14_SCAFFOLDING_PRIMER.md` | Build instructions, findings digest, first-power-on test plan | new 2025-12-06 |
+| `15_DRIVER_ALARM_SUPPLEMENT.md` | Driver/alarm behavior supplement | new |
+| `16_STEPPER_STEP_PATH.md` | Stepper step-path decode | new |
+| `17_SD_FILE_IO_AND_UPLOAD.md` | SD file I/O, serial upload path, bootloader update (Section H) | **resolved 2026-12-10**; USART3-auth boot-gate claim retracted (owner) |
+| `18_OFFLINE_PANEL_LCD_AND_KEYS.md` | Offline panel LCD (ST7735-class) + keystroke + UI state-machine map | **new 2026-12-10** — clean-agent UI build reference |
+| `19_PANEL_UI_STATE_MACHINE.md` | Panel UI state-machine blueprint: modes, input/action/render seams, extension points (ATC / spindle-reverse / MPG / calibration) | **DRAFT 2026-12-11** — awaiting owner input (§9) |
 
 ## Source artifacts
 

@@ -123,5 +123,16 @@ probe cycles. Protocol framing **[TBD Q3]** — likely line-based text commands 
 
 ## 6. Update stream
 
-See `01_BOOTLOADER_AND_UPDATE.md`: the *bootloader* consumes the serial/SD update
-protocol; the app only forwards "UPDATE" requests to the bootloader via flash flag + reset.
+See `01_BOOTLOADER_AND_UPDATE.md`: the *bootloader* consumes the SD update
+protocol (always probes SD root for `firmware.bin` on every boot).
+
+**CORRECTION (dirty agent, 2026-12-10 — Section H/S5):** the earlier claim that
+"the app forwards UPDATE requests to the bootloader via flash flag + reset" is
+**wrong**. The app's only AIRCR writer (`FUN_08006B08`, `*0xE000ED0C =
+0x05FA0000 | param`) is called 3× with 0x500/0x300/0x300 — **SYSRESETREQ/
+VECTRESET are never set**; no IWDG/WWDG references; no app-side 0x1F108 writes.
+The stock app cannot reset the MCU and has no update-forwarding path. The
+bootloader's always-probe design fully explains the owner's copy+power-cycle
+workflow (note O2). Our "upload → NVIC_SystemReset → bootloader flashes" flow is
+a **new extension** — the rebuild must add the reset itself. Evidence:
+`17_SD_FILE_IO_AND_UPLOAD.md` §9–10; `DIRTY_AGENT_QUESTIONS.md` §H/S5.
