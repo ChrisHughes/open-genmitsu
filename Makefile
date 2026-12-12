@@ -188,6 +188,14 @@ build/test_st7735: drivers/st7735/st7735.c drivers/st7735/st7735.h test/host/tes
 	$(CC_HOST) -std=c11 -Wall -Wextra -O2 -g -Idrivers/st7735 \
 	  -o $@ test/host/test_st7735.c drivers/st7735/st7735.c
 
+# ST7735S text renderer (5x7 font + draw_text). Pure + host-testable: pixels
+# leave through an injected fill_rect callback (recording mock), no HW deps.
+build/test_st7735_text: drivers/st7735/st7735_text.c drivers/st7735/st7735_text.h \
+               drivers/st7735/st7735.h test/host/test_st7735_text.c
+	@mkdir -p build
+	$(CC_HOST) -std=c11 -Wall -Wextra -Werror -O2 -g -Idrivers/st7735 \
+	  -o $@ test/host/test_st7735_text.c drivers/st7735/st7735_text.c
+
 # Panel analog keypad ladder decode (offline-panel milestone). keypad.c is PURE
 # (no register/GPIO/board deps; the ladder table is injected), so it runs on the
 # host against the board's measured tap table (board_panel.h): each tap decodes
@@ -210,7 +218,7 @@ build/test_ui: features/ui/ui_types.h features/ui/ui.h features/ui/ui.c \
 	$(CC_HOST) -std=c11 -Wall -Wextra -Werror -O2 -g -Ifeatures -Ifeatures/ui -Ifeatures/ui_panel3018 \
 	  -o $@ test/host/test_ui.c features/ui/ui.c features/ui_panel3018/ui_panel3018.c
 
-test: build/test_air_assist build/test_gpio_pure build/test_cpu_map build/test_stepper_gd32 build/test_spindle_gd32 build/test_serial_gd32 build/test_eeprom_gd32 build/test_board_defaults build/test_estop_gd32 build/test_sd_fat build/test_sd_crc build/test_st7735 build/test_keypad build/test_ui
+test: build/test_air_assist build/test_gpio_pure build/test_cpu_map build/test_stepper_gd32 build/test_spindle_gd32 build/test_serial_gd32 build/test_eeprom_gd32 build/test_board_defaults build/test_estop_gd32 build/test_sd_fat build/test_sd_crc build/test_st7735 build/test_st7735_text build/test_keypad build/test_ui
 	@echo "== running host unit tests =="
 	@./build/test_air_assist
 	@./build/test_gpio_pure
@@ -224,6 +232,7 @@ test: build/test_air_assist build/test_gpio_pure build/test_cpu_map build/test_s
 	@./build/test_sd_fat
 	@./build/test_sd_crc
 	@./build/test_st7735
+	@./build/test_st7735_text
 	@./build/test_keypad
 	@./build/test_ui
 
@@ -490,6 +499,46 @@ paneltest: $(PANELTEST_BUILD)/firmware.elf
 	@echo "== offline-panel LCD + keypad bench test firmware =="
 	@echo "  artifact: $(PANELTEST_BUILD)/firmware.bin  (drop on SD as firmware.bin)"
 	@sz=$$(stat -f%z $(PANELTEST_BUILD)/firmware.bin 2>/dev/null || echo 0); \
+	echo "  size: $$sz B / $(SLOT_BYTES) B slot"; \
+	if [ "$$sz" -le "$(SLOT_BYTES)" ]; then echo "  FITS app slot"; else echo "  OVER BUDGET"; fi
+
+# ---- Offline-panel UI bench test firmware (panel milestone: HAL binding) ----
+# Renders the live features/ui + ui_panel3018 state machine on the ST7735S via
+# the ui_gd32 binding (keypad -> events, render -> ST7735 + 5x7 font) and logs
+# every key + action on serial. NO motion: no grbl, no board-IO init, the action
+# sink only logs. Drop build/uitest/firmware.bin on the SD as firmware.bin.
+UITEST_BUILD := build/uitest
+UITEST_FLAGS := -mcpu=cortex-m3 -mthumb -Os -std=gnu11 -g \
+                -Ihal/gd32f103 -I$(BOARD_DIR) -Idrivers/st7735 \
+                -Ifeatures -Ifeatures/ui -Ifeatures/ui_panel3018
+UITEST_SRCS  := hal/gd32f103/startup_gd32f103.s \
+                hal/gd32f103/system_gd32f103.c \
+                hal/gd32f103/uart_gd32f103.c \
+                hal/gd32f103/gpio_gd32f103.c \
+                hal/gd32f103/spi_gd32.c \
+                hal/gd32f103/lcd_gd32.c \
+                hal/gd32f103/adc_gd32.c \
+                hal/gd32f103/ui_gd32.c \
+                hal/gd32f103/syscalls_gd32.c \
+                drivers/st7735/st7735.c \
+                drivers/st7735/st7735_text.c \
+                features/keypad.c \
+                features/ui/ui.c \
+                features/ui_panel3018/ui_panel3018.c \
+                test/uitest_main.c
+
+$(UITEST_BUILD)/firmware.elf: $(UITEST_SRCS) $(BANNER_LDS) $(HAL_HDRS) $(BOARD_HDRS)
+	@mkdir -p $(UITEST_BUILD)
+	$(CC_ARM) $(UITEST_FLAGS) -T$(BANNER_LDS) $(UITEST_SRCS) \
+	  --specs=nano.specs -Wl,--gc-sections -Wl,-Map,$(UITEST_BUILD)/firmware.map \
+	  -Wl,--print-memory-usage -o $@
+	$(OBJCOPY_ARM) -O binary $@ $(UITEST_BUILD)/firmware.bin
+	$(SZ_ARM) $@
+
+uitest: $(UITEST_BUILD)/firmware.elf
+	@echo "== offline-panel UI bench test firmware =="
+	@echo "  artifact: $(UITEST_BUILD)/firmware.bin  (drop on SD as firmware.bin)"
+	@sz=$$(stat -f%z $(UITEST_BUILD)/firmware.bin 2>/dev/null || echo 0); \
 	echo "  size: $$sz B / $(SLOT_BYTES) B slot"; \
 	if [ "$$sz" -le "$(SLOT_BYTES)" ]; then echo "  FITS app slot"; else echo "  OVER BUDGET"; fi
 
