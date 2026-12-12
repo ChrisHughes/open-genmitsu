@@ -17,6 +17,7 @@ uint32_t gpio_mode_nibble(gpio_mode_t mode)
     case GPIO_MODE_INPUT:     return 0x4;  /* MODE=00, CNF=01 floating input */
     case GPIO_MODE_INPUT_PU:  return 0x8;  /* MODE=00, CNF=10 pull (ODR=1)   */
     case GPIO_MODE_INPUT_PD:  return 0x8;  /* MODE=00, CNF=10 pull (ODR=0)   */
+    case GPIO_MODE_ANALOG:    return 0x0;  /* MODE=00, CNF=00 analog (UM Tbl 7-1) */
     case GPIO_MODE_OUTPUT_PP: return 0x3;  /* MODE=11, CNF=00 push-pull      */
     case GPIO_MODE_OUTPUT_OD: return 0x7;  /* MODE=11, CNF=01 open-drain     */
     case GPIO_MODE_AF_PP:     return 0xB;  /* MODE=11, CNF=10 AF push-pull   */

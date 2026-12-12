@@ -372,6 +372,101 @@ extern uintptr_t og_test_afio_base;    /* AFIO block base  -> RAM stub in test *
    PA2, 0b0010 = PC2, ... ("Other configurations are reserved"). */
 #define AFIO_EXTISS0          (*(volatile uint32_t *)(AFIO_EXTI_BASE + 0x08UL))
 
+/* ---- SPI2 (APB1) — SD-card slot on SPI1/PB12..15 (this board) ----
+   GD32 naming (UM §18 / memory map): the peripheral at 0x40003800 is GD32
+   "SPI1 / I2S1"; it is STM32F103's "SPI2". PB12..15 are its default AF pins
+   (NSS/SCK/MISO/MOSI) — MCU-fixed, not board choices. Register offsets + bit
+   encodings from the GD32F10x UM Rev3.0 §18.5 (public chip doc, owner-provided;
+   kept out of git per .gitignore *.pdf):
+     SPI_CTL0 @0x00, SPI_CTL1 @0x04, SPI_STAT @0x08 (reset 0x02), SPI_DATA @0x0C.
+   GD32≠STM32 (ledger A10): status flags are RBNE(bit0)/TBE(bit1)/TRANS(bit7),
+   NOT STM32's RXNE/TXE/BSY names — same bit positions, GD32 names. CTL0 is
+   bit-compatible with STM32 CR1 (SPIEN=bit6, PSC[2:0]=bits5:3, MSTMOD=bit2,
+   CKPL=bit1, CKPH=bit0) plus SWNSSEN/SWNSS (bits9/8). NOTE: the dirty-agent
+   decode (spec 17 §2) reported "SR bit1 RXNE / bit2 TXE" — OFF BY ONE vs the UM
+   (RBNE=bit0, TBE=bit1); the UM is authoritative here. Clock-enable =
+   RCC_APB1ENR bit14 (GD32 "SPI1EN"; STM32 "SPI2EN"). Bases macro-relocatable
+   for host unit tests (same pattern as USART1/EXTI). */
+#ifdef OG_TEST_REGISTER_BASE_RELOCATE
+extern uintptr_t og_test_spi2_base;    /* SPI2 block base -> RAM stub in test */
+#define SPI2_BASE             og_test_spi2_base
+#else
+#define SPI2_BASE             0x40003800UL
+#endif
+#define SPI2_CTL0             (*(volatile uint32_t *)(SPI2_BASE + 0x00UL))
+#define SPI2_CTL1             (*(volatile uint32_t *)(SPI2_BASE + 0x04UL))
+#define SPI2_STAT             (*(volatile uint32_t *)(SPI2_BASE + 0x08UL))
+#define SPI2_DATA             (*(volatile uint32_t *)(SPI2_BASE + 0x0CUL))
+
+/* SPI_CTL0 bits (UM §18.5.1). */
+#define SPI_CTL0_CKPH         (1UL << 0)   /* clock phase (0 = sample 1st edge) */
+#define SPI_CTL0_CKPL         (1UL << 1)   /* clock polarity (0 = idle low)     */
+#define SPI_CTL0_MSTMOD       (1UL << 2)   /* master mode (= STM32 MSTR)        */
+#define SPI_CTL0_PSC_MASK     (0x7UL << 3) /* PSC[2:0] field                    */
+#define SPI_CTL0_PSC(n)       ((uint32_t)(n) << 3) /* 000=/2 .. 111=/256        */
+#define SPI_CTL0_SPIEN        (1UL << 6)   /* SPI enable (= STM32 SPE)          */
+#define SPI_CTL0_LF           (1UL << 7)   /* LSB first (0 = MSB first)         */
+#define SPI_CTL0_SWNSS        (1UL << 8)   /* software NSS high (deselect)      */
+#define SPI_CTL0_SWNSS_EN     (1UL << 9)   /* software NSS mode                 */
+#define SPI_CTL0_FF16         (1UL << 11)  /* 16-bit frame (0 = 8-bit)          */
+
+/* SPI_STAT bits (UM §18.5.3; reset value 0x02 = TBE set, buffer empty). */
+#define SPI_STAT_RBNE         (1UL << 0)   /* receive buffer not empty          */
+#define SPI_STAT_TBE          (1UL << 1)   /* transmit buffer empty             */
+#define SPI_STAT_RXORERR      (1UL << 6)   /* receive overrun                   */
+#define SPI_STAT_TRANS        (1UL << 7)   /* transfer in progress (= STM32 BSY)*/
+
+/* RCC APB1 peripheral clock enable for SPI2 (GD32 "SPI1EN", bit 14; UM RCC §). */
+#define RCC_APB1ENR_SPI2EN    (1UL << 14)
+
+/* ---- ADC0 (APB2) — offline-panel keypad on PB0 (ADC01_IN8) ----
+   GD32F10x UM §11.7 (public chip doc): ADC0 base 0x40012400 (GD32 names
+   ADC0/ADC1/ADC2; STM32 would call 0x40012400 "ADC1"). PB0 = ADC01_IN8
+   (datasheet), so the panel's analog key divider (spec 18 §1.1) reads on ADC0
+   ch8 — and this is the vendor's own choice: spec 17 §1's unresolved 0x40012400
+   peripheral (= ADC0) + GPIOB is the vendor keypad-ADC init. Register offsets
+   (UM §11.7): STAT 0x00, CTL0 0x04, CTL1 0x08, SAMPT0 0x0C (ch10-17), SAMPT1
+   0x10 (ch0-9), RSQ0 0x2C (RL[23:20]), RSQ2 0x34 (RSQ0[4:0] = 1st channel),
+   RDATA 0x4C. Clock enable = RCC_APB2ENR bit 9 (ADC0EN). ADC clock = CK_APB2 /
+   ADCPSC, where ADCPSC[1:0]=RCU_CFG0 bits15:14 + ADCPSC[2]=RCU_CFG0 bit28
+   (RCC_CFGR IS RCU_CFG0, offset 0x04). Reset default /2 = 36 MHz EXCEEDS the
+   14 MHz ADC max, so the prescaler MUST be programmed (/8 = 9 MHz here). Base
+   macro-relocatable for host tests (same pattern as SPI2/USART1). */
+#ifdef OG_TEST_REGISTER_BASE_RELOCATE
+extern uintptr_t og_test_adc0_base;    /* ADC0 block base -> RAM stub in test */
+#define ADC0_BASE             og_test_adc0_base
+#else
+#define ADC0_BASE             0x40012400UL
+#endif
+#define ADC0_STAT             (*(volatile uint32_t *)(ADC0_BASE + 0x00UL))
+#define ADC0_CTL0             (*(volatile uint32_t *)(ADC0_BASE + 0x04UL))
+#define ADC0_CTL1             (*(volatile uint32_t *)(ADC0_BASE + 0x08UL))
+#define ADC0_SAMPT0           (*(volatile uint32_t *)(ADC0_BASE + 0x0CUL))
+#define ADC0_SAMPT1           (*(volatile uint32_t *)(ADC0_BASE + 0x10UL))
+#define ADC0_RSQ0             (*(volatile uint32_t *)(ADC0_BASE + 0x2CUL))
+#define ADC0_RSQ2             (*(volatile uint32_t *)(ADC0_BASE + 0x34UL))
+#define ADC0_RDATA            (*(volatile uint32_t *)(ADC0_BASE + 0x4CUL))
+
+/* ADC_STAT bits (UM §11.7.1; rc_w0 = write-0-to-clear). */
+#define ADC_STAT_EOC          (1UL << 1)   /* end of conversion            */
+#define ADC_STAT_STRC         (1UL << 4)   /* routine-sequence start flag  */
+/* ADC_CTL1 bits (UM §11.7.3). */
+#define ADC_CTL1_ADCON        (1UL << 0)   /* ADC enable / wake            */
+#define ADC_CTL1_CTN          (1UL << 1)   /* continuous mode (0 = single) */
+#define ADC_CTL1_CLB          (1UL << 2)   /* calibration start (hw-clears)*/
+#define ADC_CTL1_RSTCLB       (1UL << 3)   /* reset calibration            */
+#define ADC_CTL1_DAL          (1UL << 11)  /* data align (0=LSB,1=MSB)     */
+#define ADC_CTL1_SWRCST       (1UL << 22)  /* software start conversion    */
+#define ADC_CTL1_ETSRC_MASK   (0x7UL << 17)
+#define ADC_CTL1_ETSRC_SW     (0x7UL << 17)  /* ETSRC=111: SWRCST trigger  */
+/* ADC0 clock enable (RCC_APB2ENR bit 9, UM §5.3). */
+#define RCC_APB2ENR_ADC0EN    (1UL << 9)
+/* ADC clock prescaler (RCU_CFG0 = RCC_CFGR @0x04): ADCPSC[1:0]=bits15:14,
+   ADCPSC[2]=bit28. UM §5.3.2 encodings: 011=/8. /8 -> 9 MHz @ CK_APB2=72 MHz
+   (<= 14 MHz ADC max). */
+#define RCC_CFGR_ADCPSC_MASK  ((0x3UL << 14) | (1UL << 28))
+#define RCC_CFGR_ADCPSC_DIV8  (0x3UL << 14)
+
 /* Vector table base for this image (app slot behind the vendor bootloader). */
 #define APP_VECTOR_BASE      0x08006800UL
 

@@ -36,8 +36,10 @@
 #define BOARD_HAS_ESTOP        1
 #define BOARD_HAS_SPINDLE_PWM  1
 #define BOARD_HAS_AIR_ASSIST   1
-#define BOARD_HAS_SD           0   /* v1 host-only: SD lives on the offline-controller add-on (v2) */
-#define BOARD_HAS_PANEL        0   /* offline controller = add-on (v2) */
+#define BOARD_HAS_SD           1   /* SD-read enablement: offline controller is on the
+                                      bench (owner 2026-12-10); SPI2 PB12..15 read-only
+                                      (spec 17 §2 / 10 §4-item-9 — no app-side SD write) */
+#define BOARD_HAS_PANEL        1   /* offline panel being enabled (M5): LCD + keys (spec 18) */
 #define BOARD_HAS_HOSTLINK     0   /* v2 */
 #define BOARD_HAS_ATC          0   /* M6/T-codes deferred to post-parity (owner 2026-12-07); rich ATC = v3 */
 
@@ -118,12 +120,38 @@
 #define BOARD_PANEL_UART_TX    10
 #define BOARD_PANEL_UART_RX    11
 #define BOARD_PANEL_UART_BAUD  9600
-/* SD (SPI2) — PB12 CS / PB13 SCK / PB14 MISO / PB15 MOSI (v2). */
+/* microSD card — SPI mode on the shared HC245 offline-panel bus (spec 18 §1.1,
+   owner 48-pin trace 2026-12-10). The SD shares SCK+MOSI with the LCD and has its
+   own chip-select:
+     CS   = PB1  (GPIO — NOT PB12; PB12 is the LCD's chip-select on this bus)
+     SCK  = PB13 (SPI2 AF)   MISO = PB14 (SPI2 AF, the SD read-back line)
+     MOSI = PB15 (SPI2 AF)
+   SCK/MISO/MOSI must equal SPI2's MCU-fixed AF pins. The LCD (ST7735S) is
+   write-only: CS=PB12, DC=PB9, shares SCK/SDA(=MOSI). Speaker=PA13, keys=analog
+   on PB0 (spec 18 §1.1). */
 #define BOARD_SD_SPI_PORT  'B'
-#define BOARD_SD_CS_PIN    12
+#define BOARD_SD_CS_PIN    1
 #define BOARD_SD_SCK_PIN   13
 #define BOARD_SD_MISO_PIN  14
 #define BOARD_SD_MOSI_PIN  15
+
+/* ---- Offline panel: LCD (ST7735S) + keys (analog divider) — spec 18 §1.1 ----
+   Owner 48-pin trace (2026-12-10). The panel hangs off the GD32 over a 10-pin
+   ribbon + dual HC245 (OE hardwired on = transparent bus). LCD and SD SHARE the
+   SPI2 bus (SCK=PB13, MOSI/SDA=PB15 = the BOARD_SD_* pins above); each has its
+   own CS. Keys are an analog resistive divider on PB0 — a DIRECT ADC line
+   (connector pin 1), NOT on the HC245 bus. Speaker = PA13 (transistor-gated,
+   SWD-safe per owner 2026-12-11; audio is post-v1, so PA13 is unused here).
+   ST7735S geometry/orientation (madctl/colmod/offsets) are display tuning, not
+   board wiring — they live in the paneltest config (drivers/st7735). */
+#define BOARD_HAS_LCD          1
+#define BOARD_LCD_PORT         'B'
+#define BOARD_LCD_CS_PIN       12   /* LCD CS (PB12) — the SD CS is PB1 */
+#define BOARD_LCD_DC_PIN       9    /* LCD DC/A0 (PB9) */
+#define BOARD_HAS_KEYS         1
+#define BOARD_KEY_ADC_PORT     'B'
+#define BOARD_KEY_ADC_PIN      0    /* PB0 = ADC01_IN8 (datasheet) */
+#define BOARD_KEY_ADC_CHANNEL  8    /* ADC0 channel 8 */
 
 /* ---- Step / dir — RESOLVED (T1, owner 48-pin stepper-side trace, 2026-12-07) ----
    X step=PA2/dir=PA5, Y step=PA3/dir=PA6, Z step=PA4/dir=PA7 (clean pattern:

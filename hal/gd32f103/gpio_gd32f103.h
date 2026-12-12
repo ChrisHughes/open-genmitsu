@@ -34,6 +34,7 @@ typedef enum {
   GPIO_MODE_INPUT = 0,         /* floating input                      */
   GPIO_MODE_INPUT_PU,          /* input, pull-up   (ODR=1)            */
   GPIO_MODE_INPUT_PD,          /* input, pull-down (ODR=0)            */
+  GPIO_MODE_ANALOG,            /* analog input (ADC): CNF=00, MD=00   */
   GPIO_MODE_OUTPUT_PP,         /* general-purpose output, push-pull   */
   GPIO_MODE_OUTPUT_OD,         /* general-purpose output, open-drain  */
   GPIO_MODE_AF_PP,             /* alternate function, push-pull 50 MHz  */
