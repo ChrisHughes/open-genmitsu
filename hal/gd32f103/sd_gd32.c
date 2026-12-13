@@ -23,19 +23,28 @@
 static sd_info_t g_sd;
 
 /* Response wait: the card may pad with up to 8 bytes of 0xFF (Ncr) before the
-   start bit. Clock 0xFF until a non-0xFF byte arrives or we time out. */
-#define SD_RESP_TIMEOUT 0x80000u
-static uint8_t sd_resp_byte(void)
+   start bit — the SD spec guarantees the response begins within 8 clock
+   cycles. Clock 0xFF until a non-0xFF byte arrives or we time out.
+   Bench 2026-12-12: the old 0x80000 budget was ~15 s per wait at the 281 kHz
+   init clock, and MISO carries an internal pull-up (spi_gd32) — so an ABSENT
+   card (MISO stuck high) spun the full timeout on each of the 20 CMD0 retries
+   (~5 min). 0x400 is still 128x the spec's 8-bit window (generous for any
+   compliant card) and makes a no-card probe fail fast (~0.6 s) — a
+   prerequisite for probing SD presence at panel boot (uitest). */
+#define SD_RESP_TIMEOUT 0x400u
+
+/* Response wait with an explicit budget (the presence probe uses a smaller
+   one so a no-card poll stays in the millisecond range). */
+static uint8_t sd_resp_byte_to(uint32_t timeout)
 {
-  uint32_t t = SD_RESP_TIMEOUT;
   uint8_t b;
-  do { b = spi2_xfer(0xFFu); } while (b == 0xFFu && --t);
+  do { b = spi2_xfer(0xFFu); } while (b == 0xFFu && --timeout);
   return b;                       /* 0xFF == timeout */
 }
 
-/* Send one command (CS toggled high->low for a clean slate) and return the
-   first response byte (R1) or 0xFF on timeout. */
-static uint8_t sd_cmd(uint8_t cmd, uint32_t arg, uint8_t crc)
+/* One command frame with an explicit response-wait budget. */
+static uint8_t sd_cmd_to(uint8_t cmd, uint32_t arg, uint8_t crc,
+                         uint32_t resp_timeout)
 {
   spi2_cs(false);
   spi2_xfer(0xFFu);
@@ -46,7 +55,14 @@ static uint8_t sd_cmd(uint8_t cmd, uint32_t arg, uint8_t crc)
   spi2_xfer((uint8_t)(arg >> 8));
   spi2_xfer((uint8_t)arg);
   spi2_xfer(crc);
-  return sd_resp_byte();
+  return sd_resp_byte_to(resp_timeout);
+}
+
+/* Send one command (CS toggled high->low for a clean slate) and return the
+   first response byte (R1) or 0xFF on timeout. */
+static uint8_t sd_cmd(uint8_t cmd, uint32_t arg, uint8_t crc)
+{
+  return sd_cmd_to(cmd, arg, crc, SD_RESP_TIMEOUT);
 }
 
 /* CMD55 + ACMD41 (the application-specific command wrapper). Returns ACMD41's
@@ -65,7 +81,10 @@ int sd_init(void)
   g_sd.ocr = 0;
 
   spi2_init(SPI_PSC_128);          /* ~281 kHz init clock (SD spec <= 400 kHz) */
-  spi2_cs(true);
+  spi2_cs(false);                  /* CS HIGH (deselected) — bench 2026-12-12:
+                                      spi2_cs(true) asserts LOW; the old code
+                                      selected the card here, violating the
+                                      spec's CS-high power-up sequencing. */
   for (int i = 0; i < 10; i++) { spi2_xfer(0xFFu); }   /* >= 80 clocks, CS high */
 
   /* CMD0 GO_IDLE_STATE until the card reports idle (R1 bit0 == 1). */
@@ -125,11 +144,37 @@ int sd_init(void)
     g_sd.type = SD_TYPE_SDSC;
   }
 
-  /* Data-phase clock (4.5 MHz) and leave the card deselected. */
+  /* Data-phase clock (4.5 MHz) and leave the card deselected. Bench
+     2026-12-12: spi2_cs(true) asserts LOW (selected) — the old tail left the
+     card SELECTED, so every later LCD transaction on the shared bus was also
+     seen by the card. spi2_cs(false) drives CS HIGH (deselected). */
   spi2_set_psc(SPI_PSC_8);
-  spi2_cs(true);
+  spi2_cs(false);
   g_sd.initialized = 1;
   return SD_ERR_NONE;
+}
+
+/* Fast hot-plug presence probe (owner bench 2026-12-12, round 3: boot-only
+   detection missed insert/remove while running). CMD0-only at the init clock
+   with a small response budget: ~1 ms with a card, ~11 ms worst case absent —
+   light enough to poll every second beside the UI key scanner. NOTE: CMD0
+   resets a mounted card to idle state; callers that read blocks must re-init
+   after a presence change (the P3 mount flow re-inits anyway). The SPI2 bus
+   is left at the data-phase clock with the card deselected, so the LCD on the
+   shared bus is undisturbed. Returns 1 = card present, 0 = absent/unresponsive. */
+int sd_present(void)
+{
+  spi2_set_psc(SPI_PSC_128);        /* init clock (<= 400 kHz) per SD spec */
+  spi2_cs(false);                   /* CS high (deselect) */
+  for (int i = 0; i < 10; i++) { spi2_xfer(0xFFu); }   /* >= 80 clocks */
+  int present = 0;
+  for (int i = 0; i < 3; i++) {
+    uint8_t r1 = sd_cmd_to(0, 0, sd_cmd_crc(0, 0), 0x80u);
+    if (r1 != 0xFFu && (r1 & 0x01u)) { present = 1; break; }
+  }
+  spi2_set_psc(SPI_PSC_8);          /* restore the data-phase clock */
+  spi2_cs(false);                   /* leave the card deselected (HIGH) */
+  return present;
 }
 
 int sd_read_block(uint32_t block, uint8_t *buf)

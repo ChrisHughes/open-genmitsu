@@ -48,6 +48,12 @@ extern "C" {
    values live in ui_panel3018.c). */
 #define UI_PANEL_STEP_COUNT   3
 
+/* Boot-splash length in ui_tick() beats: STATUS (the boot screen) auto-
+   advances to MENU after this many ticks (~1 s at a 50 ms tick cadence). A
+   key press skips the splash sooner. One-shot: re-entering STATUS (MENU
+   "Back") does not re-arm the auto-advance. */
+#define UI_PANEL3018_SPLASH_TICKS  20u
+
 /* Bind the panel UI to an already ui_init()'d context: resets board state and
    attaches the board ops. Call once after ui_init. */
 void ui_panel3018_bind(ui_t *ui);

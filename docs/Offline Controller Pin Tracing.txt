@@ -1,0 +1,61 @@
+===================
+CNC Controller Side
+===================
+
+CNC controller connector:
+1 = PB0 (analog in)
+2 = A7 on HC245
+3 = B2 on HC245
+4 = B4 on HC245
+5 = +5v rail
+6 = GND
+7 = B0 on HC245
+8 = B1 on HC245
+9 = B3 on HC245
+10 = B5 on HC245
+
+direction=VDD (pulled high)
+A0=PB12
+A1=PB1
+A2=PB13
+A3=PB15
+A4=PB9
+A5=PA13
+A6=GND / NC
+B7=PB14 (pulled high w/ resistor)
+
+-----    -----
+| 1 2 3 4 5  |
+| 6 7 8 9 10 |
+--------------
+
+=======================
+Offline controller side
+=======================
+
+
+Offline controller connector:
+1 = analog buttons resistive divider input
+2 = B7 on HC245
+3 = A4 on HC245
+4 = A2 on HC245
+5 = VDD (+5V), connects to 3.3V regulator
+6 = VSS
+7 = A5 on HC245
+8 = A1 on HC245
+9 = A3 on HC245
+10 = A0 on HC245
+
+Offline controller connections:
+B0 -> speaker
+B1 -> SD Dat1
+B2 -> LCD A0 (register select)
+B3 -> SD Dat0 / LCD SDA
+B4 -> SD Clk/SClk / LCD SCK
+B5 -> LCD CS (chip select)
+
+A7 -> SD Cmd/Data Input (DI)
+
+
+Correction, the TFT LCD is not an ST7735, but is hd17012c14 v1 raw panel.
+

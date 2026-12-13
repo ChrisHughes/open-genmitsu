@@ -64,7 +64,9 @@ void ui_reset(ui_t *ui);
    (release); UI_EVT_TICK runs the board tick. No-op until ui_bind. */
 void ui_push_event(ui_t *ui, const ui_event_t *ev);
 
-/* Periodic heartbeat: board tick + mark a redraw. Call from the main loop. */
+/* Periodic heartbeat: runs the board's tick at the caller's cadence. The tick
+   sets ui->dirty itself when it changes something; a tick alone never forces a
+   redraw. Call from the main loop. */
 void ui_tick(ui_t *ui);
 
 /* Draw the current screen (the board's draw includes the persistent status bar). */

@@ -49,14 +49,96 @@ a transition. The status bar is drawn every frame beneath the mode screen.
 
 | Mode | Behavior | Vendor ref |
 |---|---|---|
-| `STATUS` | home: status bar + hints; SELECT → MENU | 0 (idle) |
-| `MENU` | Jog / Prepare / File / Settings / [Tools] / [Calibrate] | 1 |
+| `STATUS` | boot splash: centered "open-genmitsu"; auto-advances to MENU after ~1 s of ticks (a key press skips sooner; boot-only — MENU is the root and has no item that returns here) | 0 (idle) |
+| `MENU` | 2×2 icon grid of large cells (Jog / Prepare / Settings / [Tools] — row-major, rect-composed icons + labels); SELECT advances, BACK/ENTER activates. Root hub: no "Back" item (owner 2026-12-12 round 3 — it led to a dead-end splash page) | 1 |
 | `JOG` | axis + step + direction, hold-to-jog, limit auto-suspend | 5 / 0 |
 | `PREPARE` | Spindle / Probe / Zero>XY / Zero>XYZ / Start / Reset (wizards + confirm) | 2 |
 | `FILE` | SD browser | 3 |
 | `RUN` | SD run: progress, feed-hold, resume | 4 / 6 / 7 |
 | `SETTINGS` | grouped editor (machine / limits / spindle / safety) | 1 |
-| `ALARM` | cause + recovery actions + one-key ack (modal overlay) | overlays |
+| `ALARM` | cause + recovery actions + one-key ack (modal overlay; **dismissal ≠ clearing** — the fault state persists and the status bar keeps warning, round-4c note) | overlays |
+
+> Implementation note (owner bench 2026-12-12): the original "home page" was a dead
+> end, so STATUS became a transient boot splash and MENU (the icon grid) is the hub
+> you land in. `ui_tick()` no longer forces a redraw — a tick dirties the screen
+> only when the board's tick handler changes something (otherwise a static splash
+> would repaint the full panel every beat).
+>
+> Round 3 (owner bench 2026-12-12): the grid is 2×2 large cells (64×72 px, 24×24
+> icons) — the first 4-across row wasted the panel — and MENU's "Back" item is
+> gone (it led to the dead-end splash); the sub-screens keep their Back → MENU.
+> Bench fixes from the same round: the 5×7 font's 'u' glyph read as 'v' (broken
+> bottom-right), and the LCD RAM window needed xoff=2 (the ST7735S visible area
+> is GRAM columns 2..129 / rows 1..160; xoff=1 left one column of unpainted,
+> white RAM visible at an edge). SD detection became hot-plug: a ~1 Hz
+> CMD0-only presence poll (`sd_present()`) updates the status-bar flag while
+> running, instead of a boot-only probe.
+>
+> Round 4 (2026-12-12): **ALARM is real.** uitest's read-only pin monitor
+> reflects the actual E-stop (PB2, active-low — owner-verified) into
+> `status.alarm` and the limit pins (PB6/7/8, active-high — spec 04 bench fact)
+> into `status.limit_pins`; both are input-only reads (no motion path, no
+> grbl, actions still log-only). Limits show the status-bar `LIM` indicator
+> only — no screen latch in the bench harness (no motion to stop; the full-fw
+> latch arrives with grbl). The DRO `WPos` readout stays a seam until the
+> grbl integration.
+>
+> Round 4b (owner bench 2026-12-12): the round-4 ack design ("refuse to clear
+> while held") was **intrusive** — the E-stop circuit is PSU-rail dependent, so
+> on USB-only supply PB2 reads pressed constantly and the overlay became
+> inescapable ("no point having ENTER = ack if it can't be dismissed").
+> Revised to the owner's semantics: the ALARM screen **appears automatically**
+> on a new `status.alarm` assertion and **clears itself automatically** when
+> the state drops (the normal press/release case needs no key at all);
+> **ENTER = ack dismisses and the dismissal holds** for the current assertion
+> (no re-latch — one keypress makes a stuck-pressed pin usable); a fresh
+> assertion after a clear re-arms and re-shows. The harness now mirrors the
+> pin LEVEL into `status.alarm` (no latch of its own). Implementation: an
+> edge tracker (`alarm_seen`) in `p_tick` is the whole mechanism — no re-latch
+> flag; the ack emission (REALTIME reset) stays for the future grbl adapter.
+>
+> Round 4c (owner, 2026-12-12 — safety-critical clarification): **clearing the
+> banner is not clearing the alarm.** The stock fw keeps its alarm banner up
+> until the fault actually clears; likewise here the 4b ack dismissal is only a
+> UI convenience — the alarm *state* is independent of the banner:
+> (a) the status bar keeps warning with a **red exclamation triangle** while
+> `status.alarm` is up (replaces the round-4 "ALRM" text — 12×12 at x=54,
+> rect-composed); (b) **action-seam safety invariant**: `ui_emit_action` drops
+> motion/energizing intents (`JOG` / `SPINDLE` / `GCODE`) while `status.alarm`
+> is true — no CNC operation of any kind until the fault actually clears;
+> recovery channels (`REALTIME` reset, `SETTINGS_SET`, zero) are never gated,
+> so nothing deadlocks. The panel-side gate is defense in depth; the backend
+> remains the authority (grbl enforces STATE_ALARM natively) and the future
+> action adapter must never route motion around it (§5).
+>
+> Round 5 (owner bench 2026-12-12): two fixes from the owner's bench report.
+> (1) **The alarm triangle was invisible**: `ui_draw_rect` takes CORNER
+> coordinates `(x0,y0,x1,y1)`, but the icon passed `(dx,dy,w,h)` → every rect
+> came out degenerate (`x1<x0`). Fixed; the host mock now records rect
+> geometry, so this bug class is caught in tests (all rects asserted valid +
+> the triangle's red bands asserted present in the status bar). (2)
+> **Settings values were invisible**: newlib-nano (`--specs=nano.specs`)
+> silently DROPS `%f` output unless `_printf_float` is force-linked (~10 KB —
+> rejected by the lean budget). All numeric UI text now goes through
+> integer-only formatters (`p_fmt_fixed` / `p_fmt_dro` in
+> `ui_panel3018.c`) — **`%f`/`%e`/`%g` are banned in firmware-linked code**.
+> Settings rows are now "Label: value" (stock parity, per-field decimals —
+> the tool height shows 3 like the stock screen; units don't fit the
+> 128 px / 6 px-per-glyph budget, so they are omitted). The same fix repairs
+> the DRO axis rows, the jog Step row, and the probe G-code string (which was
+> silently malformed — a latent safety issue once the probe goes live).
+> Division stays 32-bit (M3 hardware SDIV; int64 division pulls ~2 KB of
+> libgcc helpers — measured on the bench build).
+>
+> Round 5b (owner 2026-12-12 — minor): displayed precision must not exceed
+> what the X± step can produce ("why display 4 significant figures if I can
+> only increment or decrement in steps of 1"). Decimals are now DERIVED from
+> the step (`p_step_dec`: integer step → 0 decimals, 0.1 → 1, 0.01 → 2, cap
+> 2); the hand-set per-field `dec` is deleted, so display and step can never
+> drift apart again. Settings: "Probe Ht: 1" (was "1.000"). The jog Step row
+> uses the same rule: "Step 0.1" / "Step 1" / "Step 10" (was "Step 1.0").
+> The DRO WPos rows keep 2 decimals — those values come from grbl, not from a
+> step-quantized key.
 
 **Future (additive modes / sources):** `TOOLS` (ATC), `CALIBRATE` (wizards), a spindle page
 (M3/M4/M5 + direction), and MPG as a `JOG` input source.
@@ -106,7 +188,12 @@ spindle → `M3`/`M5` (+`M4` under the reverse gate) + `S`.
 stock banner raises on a limit / E-stop (manual p.33). The rich numeric DRO lives in the JOG screen
 (§3b), not the banner. `ui_status_t.sd_inserted` feeds the SD indicator; the page label comes from the
 current mode. (The earlier "beat the stock defects" idea of a numeric banner is deferred — keep the
-banner lean per the owner.)
+banner lean per the owner.) Round 4: the indicators are live — fed by uitest's
+read-only pin monitor on the real PB2 / PB6-8. Round 4c: `status.alarm` → a
+**red exclamation triangle** (12×12 at x=54, rect-composed; owner: the
+universal fault symbol — and it keeps warning while the ALARM banner is
+dismissed, because dismissing the banner is not clearing the alarm, §3
+round-4c note); `status.limit_pins` → `LIM` (x=81).
 
 ## 5. Action seam ↔ grbl
 
@@ -114,6 +201,14 @@ banner lean per the owner.)
 reset), `STATUS_REQ`. grbl 1.1h already provides `$J` jog + realtime control; a thin adapter maps
 actions into the port surface. The status bar reads grbl's realtime status. The UI runs as a
 cooperative task in the main loop (scan keys → update UI → feed grbl), distinct from host-serial mode.
+
+**Safety invariant (owner 2026-12-12 — safety critical): alarm state blocks operation.**
+While `status.alarm` is true, `ui_emit_action` drops `JOG` / `SPINDLE` / `GCODE` actions — the UI
+never emits motion/energizing intents while a fault is live; the fault must actually clear first
+(dismissing the ALARM banner does not clear it). `REALTIME` (reset / feed hold), `SETTINGS_SET`, and
+zero actions are never gated, so recovery cannot deadlock. The backend remains the ultimate
+authority: grbl 1.1h natively refuses motion in STATE_ALARM, and the adapter must map all motion
+through grbl — never drive steppers/spindle directly while an alarm is up.
 
 ## 6. Future use-case extension points
 

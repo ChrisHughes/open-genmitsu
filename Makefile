@@ -505,8 +505,10 @@ paneltest: $(PANELTEST_BUILD)/firmware.elf
 # ---- Offline-panel UI bench test firmware (panel milestone: HAL binding) ----
 # Renders the live features/ui + ui_panel3018 state machine on the ST7735S via
 # the ui_gd32 binding (keypad -> events, render -> ST7735 + 5x7 font) and logs
-# every key + action on serial. NO motion: no grbl, no board-IO init, the action
-# sink only logs. Drop build/uitest/firmware.bin on the SD as firmware.bin.
+# every key + action on serial. Also probes SD presence at boot (the real
+# status-bar SD flag; probe runs after the LCD is up on the shared SPI2 bus).
+# NO motion: no grbl, no board-IO init, the action sink only logs. Drop
+# build/uitest/firmware.bin on the SD as firmware.bin.
 UITEST_BUILD := build/uitest
 UITEST_FLAGS := -mcpu=cortex-m3 -mthumb -Os -std=gnu11 -g \
                 -Ihal/gd32f103 -I$(BOARD_DIR) -Idrivers/st7735 \
@@ -516,6 +518,7 @@ UITEST_SRCS  := hal/gd32f103/startup_gd32f103.s \
                 hal/gd32f103/uart_gd32f103.c \
                 hal/gd32f103/gpio_gd32f103.c \
                 hal/gd32f103/spi_gd32.c \
+                hal/gd32f103/sd_gd32.c \
                 hal/gd32f103/lcd_gd32.c \
                 hal/gd32f103/adc_gd32.c \
                 hal/gd32f103/ui_gd32.c \

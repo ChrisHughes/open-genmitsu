@@ -118,3 +118,40 @@ command suite (polled RX, USART1 115200). It reports raw pin levels every 500 ms
 - **iotest-as-workhorse paid off:** one bench image + a command suite (pull test,
   sweeps, readbacks, software reset) turned a multi-hour multi-hypothesis hunt into
   short, decisive bench rounds.
+
+## 6. Panel UI + SD bench findings (2026-12-12, rounds 2–3 — all owner-confirmed)
+
+- **ST7735S orientation:** `madctl = 0xC0` (MY|MX = 180° rotate, no MV swap) is
+  correct for this panel's mounting — owner bench-confirmed.
+- **ST7735S GRAM geometry — the 1-px white column:** the visible area sits at
+  GRAM columns **2..129** / rows **1..160** (the standard `colstart=2` geometry
+  every ST7735S library uses). `xoff=1` wrote GRAM 1..128 — one column short —
+  so the last visible column showed unpainted (white) RAM. **`xoff=2, yoff=1`**
+  covers the visible slice exactly — owner-confirmed. Rule of thumb: a white
+  column/row at one edge = the CASET/RASET window is one column/row short on
+  that side; nudge the offset toward the high end.
+- **The 5×7 font's 'u' glyph** was malformed (right stroke one row short +
+  detached bottom curve → read as a 'v' with an extra stem). Fixed to
+  `{0x3C,0x40,0x40,0x40,0x3C}` (full stems + bottom bar). Lesson: bitmap-font
+  bugs are silhouette bugs — verify glyphs by their rendered shape, not just
+  their byte values.
+- **`spi2_cs(true)` asserts LOW** (`spi_gd32.c`: `gpio_write(pin, !assert)`).
+  `sd_init()` had the polarity inverted twice — CS low during the spec-required
+  CS-high power-up clocks, and CS left LOW at the tail, so every later LCD
+  transaction on the shared bus was also seen by the card. Lesson: check CS
+  polarity against the driver implementation, not the call-site comment.
+- **SD hot-plug:** a boot-only probe misses insert/remove while running (the
+  status-bar SD flag sat "stuck on"). A CMD0-only presence poll (`sd_present()`
+  in `sd_gd32.c`: init clock, 0x80 response budget, ~1 ms with a card / ~11 ms
+  worst case absent) runs comfortably at a 1 Hz cadence beside the UI key
+  scanner. Caveat: CMD0 resets a mounted card to idle — re-init before reads.
+- **SD response timeout vs the MISO pull-up:** MISO (PB14) has an internal
+  pull-up, so an ABSENT card holds MISO high and every response wait times out.
+  The old `SD_RESP_TIMEOUT` 0x80000 × 20 CMD0 retries ≈ **5 minutes** of hang at
+  the 281 kHz init clock; 0x400 (still 128× the SD spec's 8-bit window) fails a
+  no-card probe in ~0.6 s.
+- **SD + LCD share SPI2:** SD CS = PB1, LCD CS = PB12, both GPIO over shared
+  SCK/MOSI(/MISO). Keep the SD deselected (CS high) during LCD traffic —
+  `sd_init()`/`sd_present()` both end with `spi2_cs(false)`. In `uitest` the SD
+  probe runs after LCD bring-up (the SPI2 re-init never touches the LCD CS pin).
+  short, decisive bench rounds.

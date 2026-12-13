@@ -44,10 +44,30 @@ void ui_reset(ui_t *ui)
   ui->dirty = true;
 }
 
+/* Forward an action to the adapter.
+ *
+ * Safety invariant (owner 2026-12-12 — safety critical): dismissing the alarm
+ * banner is NOT clearing the alarm. While `status.alarm` is up this function
+ * drops motion/energizing intents (JOG / SPINDLE / GCODE) — the fault must
+ * actually clear (`status.alarm` -> false) before any CNC operation is
+ * permitted. Recovery channels (REALTIME reset, settings, zero) are never
+ * gated, so nothing deadlocks. This is defense in depth: the backend remains
+ * the authority (grbl enforces STATE_ALARM natively) and the action adapter
+ * must never route motion around it. */
 void ui_emit_action(ui_t *ui, const ui_action_t *action)
 {
   if (ui == NULL || ui->action == NULL || action == NULL) {
     return;
+  }
+  if (ui->status.alarm) {
+    switch (action->kind) {
+      case UI_ACTION_JOG:
+      case UI_ACTION_SPINDLE:
+      case UI_ACTION_GCODE:
+        return; /* suppressed until the fault actually clears */
+      default:
+        break;
+    }
   }
   ui->action(ui->action_user, action);
 }
@@ -113,7 +133,10 @@ void ui_tick(ui_t *ui)
   if (ui->ops->tick != NULL) {
     ui->ops->tick(ui);
   }
-  ui->dirty = true;
+  /* No forced redraw: a tick warrants one only if the board's tick changed
+     something, and then the tick sets ui->dirty itself. Forcing dirty here
+     would repaint a static screen every beat (e.g. the boot splash) — a full
+     SPI transfer of identical pixels at the tick rate. */
 }
 
 void ui_draw(ui_t *ui)

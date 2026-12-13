@@ -36,6 +36,13 @@ typedef struct {
    (SD_ERR_*). Leaves the SPI2 in the data-phase prescaler. */
 int sd_init(void);
 
+/* Fast hot-plug presence probe: CMD0-only, small budget (~1 ms with a card,
+   ~11 ms worst case absent). Returns 1 = card present, 0 = absent/unresponsive.
+   NOTE: CMD0 resets a mounted card to idle state — callers that read blocks
+   must re-init after a presence change. Leaves the SPI2 bus ready for the LCD
+   (data-phase clock, card deselected). */
+int sd_present(void);
+
 #define SD_ERR_NONE     0
 #define SD_ERR_NOCARD  (-1)  /* no response to CMD0 / ACMD41 timeout     */
 #define SD_ERR_CMD     (-2)  /* unexpected command response              */

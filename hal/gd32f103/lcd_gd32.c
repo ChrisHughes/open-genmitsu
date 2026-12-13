@@ -71,10 +71,22 @@ void lcd_gd32_init(st7735_t *lcd)
      the RAM offsets here (ST7735S datasheet §10.1.29 / §9.11). */
   lcd->width  = 128;
   lcd->height = 160;
-  lcd->madctl = 0x00;
+  /* Orientation (owner bench 2026-12-12: the panel came up upside-down).
+     MADCTL MY|MX = 0x80|0x40 rotates the scan 180 deg while keeping the
+     128x160 portrait geometry (no MV row/col swap). The RGB/BGR bit stays 0
+     because colors were already correct at madctl=0x00. Bench-tunable. */
+  lcd->madctl = 0xC0;
   lcd->colmod = 0x05;   /* 16-bit/pixel RGB565 (COLMOD 3Ah = 05h) */
-  lcd->xoff   = 0;
-  lcd->yoff   = 0;
+  /* RAM window offset (owner bench 2026-12-12, round 3: with xoff=1 a single
+     white column remained at one edge). The ST7735S visible area sits at GRAM
+     columns 2..129 / rows 1..160 — the standard colstart=2 geometry every
+     ST7735S library uses — so xoff=1 wrote GRAM 1..128: one column short of
+     the visible window, which then showed unpainted (white) RAM. xoff=2 covers
+     exactly the visible slice; yoff=1 already matched. If a border ever shows
+     again, nudge these numbers (each +1 shifts the window one GRAM column/row
+     toward the high end; a white column on the other edge => went too far). */
+  lcd->xoff   = 2;
+  lcd->yoff   = 1;
 
   st7735_init(lcd);
 }
