@@ -26,6 +26,7 @@
 #include "board_defaults.h" /* board_seed_defaults_if_generic() — spec 08 §6 */
 #include "eeprom_gd32.h"   /* eeprom_gd32_init / eeprom_commit */
 #include "estop_gd32.h"    /* estop_init() — E-stop (PB2) EXTI2 emergency stop */
+#include "ui_machine_gd32.h" /* panel UI <-> grbl machine glue (panel milestone) */
 
 /* ---- Reset-path diagnostic trace (ONLY with -DDBG_RESET_TRACE; `make firmware_dbg`) ----
    The Candle2 soft-reset (0x18) dead-end: the board goes silent after mc_reset().
@@ -126,6 +127,17 @@ int main(void)
   #ifdef HOMING_INIT_LOCK
     if (bit_istrue(settings.flags,BITFLAG_HOMING_ENABLE)) { sys.state = STATE_ALARM; }
   #endif
+
+  // PORT ADDITION (panel milestone): bring up the offline panel UI against
+  // this grbl core. The UI runs off the serial idle hook (serial_read()'s
+  // empty path = grbl's own idle spin), so the reset loop below needs no
+  // changes; UI-generated lines enter through the RX ring (host-input path,
+  // grbl's alarm lockout applies). Placed here — after board_init_io() (pins),
+  // serial_init() (the hook + TX logging), the settings load (the first status
+  // snapshot reads settings/steps_per_mm), and the sys.state setup above (so
+  // the boot snapshot reflects the real initial state, e.g. a homing-lock
+  // alarm). See ui_machine_gd32.c.
+  ui_machine_gd32_start();
 
   // Grbl initialization loop upon power-up or a system abort. For the latter, all processes
   // will return to this loop to be cleanly re-initialized.

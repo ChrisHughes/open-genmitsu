@@ -245,6 +245,91 @@ static void test_spurious_udre_regression(void)
   }
 }
 
+/* ---- panel UI integration: idle hook + RX-ring injection (panel milestone) ---- */
+static int g_hook_calls = 0;
+static int g_hook_user_seen = -1;
+static void test_hook_fn(void *user) { g_hook_calls++; g_hook_user_seen = (int)(intptr_t)user; }
+
+static void test_inject_and_idle_hook(void)
+{
+  printf("test_inject_and_idle_hook\n");
+
+  /* Idle hook: fires on the EMPTY path of serial_read() only, with the user
+     pointer, and can be removed with NULL. */
+  g_hook_calls = 0; g_hook_user_seen = -1;
+  serial_set_idle_hook(test_hook_fn, (void *)(intptr_t)42);
+  CHECK(serial_read() == SERIAL_NO_DATA, "empty rx -> NO_DATA (with hook)");
+  CHECK(g_hook_calls == 1, "hook fired once on empty read");
+  CHECK(g_hook_user_seen == 42, "hook received the user pointer");
+
+  rx_feed('A');
+  CHECK(serial_read() == 'A', "rx feeds through with hook registered");
+  CHECK(g_hook_calls == 1, "hook does NOT fire when data was available");
+  CHECK(serial_read() == SERIAL_NO_DATA, "empty again -> NO_DATA");
+  CHECK(g_hook_calls == 2, "hook fired again on the next empty read");
+
+  serial_set_idle_hook(NULL, NULL);
+  CHECK(serial_read() == SERIAL_NO_DATA, "empty rx -> NO_DATA (hook removed)");
+  CHECK(g_hook_calls == 2, "removed hook no longer fires");
+
+  /* Injection: line + automatic '\n' lands in the ring, drains FIFO. */
+  serial_inject_line("$J=G91 X1.00 F1200");
+  {
+    const char *expect = "$J=G91 X1.00 F1200\n";
+    for (const char *p = expect; *p != '\0'; p++) {
+      CHECK(serial_read() == (uint8_t)*p, "injected line drains in order incl. newline");
+    }
+    CHECK(serial_read() == SERIAL_NO_DATA, "ring empty after injected line drains");
+  }
+
+  /* FIFO with pending host data: host byte first, then the injected line. */
+  rx_feed('q');
+  serial_inject_line("G92.1");
+  CHECK(serial_read() == 'q', "pending host byte stays ahead of injection");
+  CHECK(serial_read() == 'G', "injected line follows");
+  for (int i = 0; i < 4; i++) { (void)serial_read(); } /* 92.1 */
+  CHECK(serial_read() == '\n', "injected line terminated");
+  CHECK(serial_read() == SERIAL_NO_DATA, "ring empty");
+
+  /* NULL inject: no-op, no crash, ring untouched. (available(), not the
+     deprecated count() — grbl's count() has an inherited off-by-one when
+     head < tail; it is unused by grbl itself.) */
+  serial_inject_line(NULL);
+  CHECK(serial_get_rx_buffer_available() == RX_BUFFER_SIZE, "NULL inject is a no-op");
+
+  /* Ring full: injection drops (best-effort, documented) and does not corrupt. */
+  for (int i = 0; i < RX_BUFFER_SIZE; i++) { rx_feed((uint8_t)('a' + (i % 26))); }
+  CHECK(serial_get_rx_buffer_available() == 0, "rx filled to capacity");
+  serial_inject_line("ABC");
+  CHECK(serial_get_rx_buffer_available() == 0, "full ring: injection dropped, still full");
+  /* Drain, then a fresh inject works again. */
+  for (int i = 0; i < RX_BUFFER_SIZE; i++) { (void)serial_read(); }
+  serial_inject_line("Hi");
+  CHECK(serial_read() == 'H', "post-drain inject works");
+  CHECK(serial_read() == 'i', "post-drain inject works (2)");
+  CHECK(serial_read() == '\n', "post-drain inject newline");
+  CHECK(serial_read() == SERIAL_NO_DATA, "ring empty after post-drain inject");
+
+  /* Partial fit: a line longer than the free space is truncated at the ring
+     boundary (documented best-effort); the ring stays consistent. Feed 126
+     bytes leaving 2 free slots, inject a 10-char line: exactly 2 chars land,
+     the rest (and the newline) drop. Drain order: the 126 pre-existing bytes
+     first, then the 2 injected. */
+  serial_reset_read_buffer();
+  for (int i = 0; i < RX_BUFFER_SIZE - 2; i++) { rx_feed((uint8_t)('z')); }
+  CHECK(serial_get_rx_buffer_available() == 2, "2 free slots left");
+  serial_inject_line("0123456789");
+  int zseen = 0;
+  uint8_t c;
+  /* NB: this loop consumes the first non-'z' byte — assert on `c`, don't
+     re-read it (re-reading would shift every following expectation). */
+  while ((c = serial_read()) == 'z') { zseen++; }
+  CHECK(zseen == RX_BUFFER_SIZE - 2, "pre-existing bytes drain first (126)");
+  CHECK(c == '0', "first injected char landed in free slot");
+  CHECK(serial_read() == '1', "second injected char landed in free slot");
+  CHECK(serial_read() == SERIAL_NO_DATA, "rest of line + newline dropped at ring boundary");
+}
+
 int main(void)
 {
   /* Point the relocated register bases at the RAM block before any ISR runs. */
@@ -255,6 +340,7 @@ int main(void)
   test_realtime_dispatch();
   test_dispatcher();
   test_spurious_udre_regression();
+  test_inject_and_idle_hook();
   printf("-- %d/%d checks passed --\n", g_checks - g_failed, g_checks);
   return g_failed ? 1 : 0;
 }

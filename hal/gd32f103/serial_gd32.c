@@ -189,6 +189,64 @@ static void rate_trace_emit(void) {
 }
 #endif
 
+/* ---- panel UI integration hooks (panel milestone; see serial_gd32.h) ----
+   The idle hook turns grbl's own idle spin (protocol_main_loop's serial_read
+   calls while the RX ring is empty) into the panel UI's cooperative clock —
+   no grbl edits. serial_inject_line puts UI-generated G-code lines into the
+   RX ring, the exact path host input takes, so grbl's parsing + alarm
+   lockout apply unchanged. Both run in main-loop context; with no hook
+   registered and no injection, behavior is identical to the verbatim grbl
+   ring layer. */
+static void (*g_serial_idle_hook)(void *user) = NULL;
+static void *g_serial_idle_hook_user = NULL;
+
+void serial_set_idle_hook(void (*fn)(void *user), void *user)
+{
+  g_serial_idle_hook = fn;
+  g_serial_idle_hook_user = user;
+}
+
+void serial_inject_line(const char *s)
+{
+  if (s == NULL) { return; }
+
+  /* The RX ring has two producers (this + the RX ISR), so the head/tail
+     exchange is PRIMASK-guarded on the target — the same technique the
+     USART1 dispatcher uses (grbl's SREG/cli shims cannot restore PRIMASK on
+     this port; see the USART1_IRQHandler comment above). Host unit test:
+     single-threaded, guard compiles out. */
+#if defined(__arm__) && defined(__thumb__)
+  uint32_t primask;
+  __asm volatile ("mrs %0, PRIMASK" : "=r" (primask) :: "memory");
+  __asm volatile ("cpsid i" ::: "memory");
+#endif
+
+  while (*s != '\0') {
+    uint8_t next_head = serial_rx_buffer_head + 1;
+    if (next_head == RX_RING_BUFFER) { next_head = 0; }
+    if (next_head == serial_rx_buffer_tail) { break; } /* ring full: drop the rest */
+    serial_rx_buffer[serial_rx_buffer_head] = (uint8_t)*s++;
+    serial_rx_buffer_head = next_head;
+  }
+  /* Terminate the line so protocol_main_loop's EOL check fires. If the ring
+     filled mid-line, the newline is dropped too (the partial line then merges
+     with whatever comes next — acceptable for best-effort UI injection; the
+     glue logs nothing here, the host stream itself shows the effect). */
+  {
+    uint8_t next_head = serial_rx_buffer_head + 1;
+    if (next_head == RX_RING_BUFFER) { next_head = 0; }
+    if (next_head != serial_rx_buffer_tail) {
+      serial_rx_buffer[serial_rx_buffer_head] = '\n';
+      serial_rx_buffer_head = next_head;
+    }
+  }
+
+#if defined(__arm__) && defined(__thumb__)
+  __asm volatile ("msr PRIMASK, %0" :: "r" (primask) : "memory");
+#endif
+}
+
+
 // Fetches the first byte in the serial read buffer. Called by main program.
 uint8_t serial_read()
 {
@@ -199,6 +257,10 @@ uint8_t serial_read()
 #endif
   uint8_t tail = serial_rx_buffer_tail; // Temporary serial_rx_buffer_tail (to optimize for volatile)
   if (serial_rx_buffer_head == tail) {
+    // Ring empty: this is grbl's idle spin — give the panel UI its cooperative
+    // clock here (bounded, non-blocking; see serial_set_idle_hook). Incoming
+    // bytes still buffer via the RX ISR while the hook runs.
+    if (g_serial_idle_hook != NULL) { g_serial_idle_hook(g_serial_idle_hook_user); }
     return SERIAL_NO_DATA;
   } else {
     uint8_t data = serial_rx_buffer[tail];

@@ -218,7 +218,17 @@ build/test_ui: features/ui/ui_types.h features/ui/ui.h features/ui/ui.c \
 	$(CC_HOST) -std=c11 -Wall -Wextra -Werror -O2 -g -Ifeatures -Ifeatures/ui -Ifeatures/ui_panel3018 \
 	  -o $@ test/host/test_ui.c features/ui/ui.c features/ui_panel3018/ui_panel3018.c
 
-test: build/test_air_assist build/test_gpio_pure build/test_cpu_map build/test_stepper_gd32 build/test_spindle_gd32 build/test_serial_gd32 build/test_eeprom_gd32 build/test_board_defaults build/test_estop_gd32 build/test_sd_fat build/test_sd_crc build/test_st7735 build/test_st7735_text build/test_keypad build/test_ui
+# Panel UI <-> grbl adapter (panel milestone). Pure functions by design: the
+# REAL ui_adapter.c compiles standalone (no grbl, no hardware); covers every
+# action mapping, the integer-only formatter, the state priority mapping, and
+# the status assembly (WPos formula + E-stop override + NaN guards).
+build/test_ui_adapter: features/ui_adapter/ui_adapter.h features/ui_adapter/ui_adapter.c \
+                       test/host/test_ui_adapter.c
+	@mkdir -p build
+	$(CC_HOST) -std=c11 -Wall -Wextra -Werror -O2 -g -Ifeatures -Ifeatures/ui -Ifeatures/ui_adapter \
+	  -o $@ test/host/test_ui_adapter.c features/ui_adapter/ui_adapter.c
+
+test: build/test_air_assist build/test_gpio_pure build/test_cpu_map build/test_stepper_gd32 build/test_spindle_gd32 build/test_serial_gd32 build/test_eeprom_gd32 build/test_board_defaults build/test_estop_gd32 build/test_sd_fat build/test_sd_crc build/test_st7735 build/test_st7735_text build/test_keypad build/test_ui build/test_ui_adapter
 	@echo "== running host unit tests =="
 	@./build/test_air_assist
 	@./build/test_gpio_pure
@@ -235,6 +245,7 @@ test: build/test_air_assist build/test_gpio_pure build/test_cpu_map build/test_s
 	@./build/test_st7735_text
 	@./build/test_keypad
 	@./build/test_ui
+	@./build/test_ui_adapter
 
 # ---- ARM core size probe (compile-only; validates the lean budget) ----
 build/size/%.o: grbl/grbl/%.c $(GRBL_HDRS) $(HAL_HDRS)
@@ -567,10 +578,17 @@ PORT_FW_OBJS := $(FW_BUILD)/startup_gd32f103.o $(FW_BUILD)/system_gd32f103.o \
                 $(FW_BUILD)/uart_gd32f103.o $(FW_BUILD)/gpio_gd32f103.o \
                 $(FW_BUILD)/cpu_map_gd32.o \
                 $(FW_BUILD)/spindle_hw_gd32.o $(FW_BUILD)/flash_gd32.o \
-                $(FW_BUILD)/board_init.o
+                $(FW_BUILD)/board_init.o $(FW_BUILD)/syscalls_gd32.o
+# Panel UI objects (panel milestone) — defined here because FW_OBJS expands
+# immediately (:=); the compile rules live down with the firmware section.
+UI_FW_OBJS := $(FW_BUILD)/ui.o $(FW_BUILD)/ui_panel3018.o $(FW_BUILD)/keypad.o \
+              $(FW_BUILD)/ui_adapter.o \
+              $(FW_BUILD)/ui_gd32.o $(FW_BUILD)/lcd_gd32.o $(FW_BUILD)/adc_gd32.o \
+              $(FW_BUILD)/spi_gd32.o $(FW_BUILD)/st7735.o $(FW_BUILD)/st7735_text.o \
+              $(FW_BUILD)/ui_machine_gd32.o
 FW_OBJS := $(PORT_FW_OBJS) $(SURFACE_FW_OBJS) $(FW_BUILD)/main_gd32.o \
            $(FW_BUILD)/eeprom_gd32.o \
-           $(FW_BUILD)/board_defaults.o $(GRBL_FW_OBJS)
+           $(FW_BUILD)/board_defaults.o $(GRBL_FW_OBJS) $(UI_FW_OBJS)
 
 # grbl core: grbl headers + cpu_map_gd32.h force-include (as the `size` probe).
 $(GRBL_FW_OBJS): $(FW_BUILD)/%.o: grbl/grbl/%.c $(GRBL_HDRS) $(HAL_HDRS) $(BOARD_HDRS)
@@ -589,7 +607,11 @@ $(FW_BUILD)/eeprom_gd32.o: hal/gd32f103/eeprom_gd32.c $(GRBL_HDRS) $(HAL_HDRS)
 	$(CC_ARM) $(EEPROM_FLAGS) -c $< -o $@
 
 # Port layer: no grbl headers, no force-include (matches banner/iotest flags).
-$(FW_BUILD)/system_gd32f103.o $(FW_BUILD)/uart_gd32f103.o $(FW_BUILD)/gpio_gd32f103.o: $(FW_BUILD)/%.o: hal/gd32f103/%.c $(HAL_HDRS)
+# syscalls_gd32: the _sbrk bump-allocator shim — the panel UI's integer-only
+# snprintf pulls newlib's stdio/malloc machinery, whose _sbrk reference must
+# resolve (same reason the uitest/paneltest/sdtest images link it).
+$(FW_BUILD)/system_gd32f103.o $(FW_BUILD)/uart_gd32f103.o $(FW_BUILD)/gpio_gd32f103.o \
+$(FW_BUILD)/syscalls_gd32.o: $(FW_BUILD)/%.o: hal/gd32f103/%.c $(HAL_HDRS)
 	@mkdir -p $(FW_BUILD)
 	$(CC_ARM) $(SPINDLE_HW_FLAGS) -c $< -o $@
 
@@ -616,6 +638,76 @@ $(FW_BUILD)/cpu_map_gd32.o: hal/gd32f103/cpu_map_gd32.c $(HAL_HDRS)
 $(FW_BUILD)/board_defaults.o: $(BOARD_DIR)/board_defaults.c $(GRBL_HDRS) $(HAL_HDRS) $(BOARD_HDRS)
 	@mkdir -p $(FW_BUILD)
 	$(CC_ARM) $(ARM_FLAGS) -c $< -o $@
+
+# ---- panel UI objects (panel milestone: the firmware image IS the panel console) ----
+# Two flag groups, mirroring the per-image compile probes:
+#   - UI core + board panel + keypad + LCD/SPI/ADC drivers + st7735 + the
+#     ui_adapter: UITEST_FLAGS (NO grbl — the UI is grbl-free by contract,
+#     spec 19 §2, and the adapter is pure mapping by design).
+#   - ui_machine_gd32: ARM_FLAGS (grbl headers + cpu_map force-include) plus
+#     the features includes — this is the one UI TU that links against grbl
+#     globals (sys / sys_position / gc_state / settings / mc_reset / EXEC_*).
+# SD is deliberately NOT linked: the v1 firmware has no SD feature (P3); the
+# glue reports sd_inserted = false (the uitest harness keeps the real probe).
+UI_FLAGS := -mcpu=cortex-m3 -mthumb -Os -std=gnu11 -g \
+            -Ihal/gd32f103 -I$(BOARD_DIR) -Idrivers/st7735 \
+            -Ifeatures -Ifeatures/ui -Ifeatures/ui_panel3018 -Ifeatures/ui_adapter
+UI_MACHINE_FLAGS := $(ARM_FLAGS) -Ifeatures -Ifeatures/ui -Ifeatures/ui_adapter
+# (UI_FW_OBJS is defined up with the other FW object lists — FW_OBJS expands
+#  immediately, so the list must exist before it.)
+
+UI_CORE_SRCS := features/ui/ui.c features/ui_panel3018/ui_panel3018.c features/keypad.c \
+                features/ui_adapter/ui_adapter.c hal/gd32f103/ui_gd32.c \
+                hal/gd32f103/lcd_gd32.c hal/gd32f103/adc_gd32.c hal/gd32f103/spi_gd32.c \
+                drivers/st7735/st7735.c drivers/st7735/st7735_text.c
+UI_DEPS := $(UI_CORE_SRCS) $(HAL_HDRS) $(BOARD_HDRS)
+
+# One explicit rule per object (house style; no vpath trickery). All share
+# UI_FLAGS; only ui_machine_gd32.o below uses the grbl flag group.
+$(FW_BUILD)/ui.o: features/ui/ui.c $(UI_DEPS)
+	@mkdir -p $(FW_BUILD)
+	$(CC_ARM) $(UI_FLAGS) -c $< -o $@
+
+$(FW_BUILD)/ui_panel3018.o: features/ui_panel3018/ui_panel3018.c $(UI_DEPS)
+	@mkdir -p $(FW_BUILD)
+	$(CC_ARM) $(UI_FLAGS) -c $< -o $@
+
+$(FW_BUILD)/keypad.o: features/keypad.c $(UI_DEPS)
+	@mkdir -p $(FW_BUILD)
+	$(CC_ARM) $(UI_FLAGS) -c $< -o $@
+
+$(FW_BUILD)/ui_adapter.o: features/ui_adapter/ui_adapter.c $(UI_DEPS)
+	@mkdir -p $(FW_BUILD)
+	$(CC_ARM) $(UI_FLAGS) -c $< -o $@
+
+$(FW_BUILD)/ui_gd32.o: hal/gd32f103/ui_gd32.c $(UI_DEPS)
+	@mkdir -p $(FW_BUILD)
+	$(CC_ARM) $(UI_FLAGS) -c $< -o $@
+
+$(FW_BUILD)/lcd_gd32.o: hal/gd32f103/lcd_gd32.c $(UI_DEPS)
+	@mkdir -p $(FW_BUILD)
+	$(CC_ARM) $(UI_FLAGS) -c $< -o $@
+
+$(FW_BUILD)/adc_gd32.o: hal/gd32f103/adc_gd32.c $(UI_DEPS)
+	@mkdir -p $(FW_BUILD)
+	$(CC_ARM) $(UI_FLAGS) -c $< -o $@
+
+$(FW_BUILD)/spi_gd32.o: hal/gd32f103/spi_gd32.c $(UI_DEPS)
+	@mkdir -p $(FW_BUILD)
+	$(CC_ARM) $(UI_FLAGS) -c $< -o $@
+
+$(FW_BUILD)/st7735.o: drivers/st7735/st7735.c $(UI_DEPS)
+	@mkdir -p $(FW_BUILD)
+	$(CC_ARM) $(UI_FLAGS) -c $< -o $@
+
+$(FW_BUILD)/st7735_text.o: drivers/st7735/st7735_text.c $(UI_DEPS)
+	@mkdir -p $(FW_BUILD)
+	$(CC_ARM) $(UI_FLAGS) -c $< -o $@
+
+$(FW_BUILD)/ui_machine_gd32.o: hal/gd32f103/ui_machine_gd32.c $(GRBL_HDRS) $(HAL_HDRS) $(BOARD_HDRS) \
+                               features/ui/ui.h features/ui_adapter/ui_adapter.h
+	@mkdir -p $(FW_BUILD)
+	$(CC_ARM) $(UI_MACHINE_FLAGS) -c $< -o $@
 
 $(FW_BUILD)/startup_gd32f103.o: hal/gd32f103/startup_gd32f103.s
 	@mkdir -p $(FW_BUILD)

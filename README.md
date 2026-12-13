@@ -91,10 +91,15 @@ features/           air-assist relay, spindle PWM, ATC, hostlink, UI — hardwar
       writes a `firmware.bin` we build, and the boot banner was captured on serial
       after the update (2026-12-07; `docs/bench_evidence.md`).
 - [x] Host unit-test harness (mocked HAL) + air-assist relay feature.
-- [ ] Full port layer: stepper (timer ISR), serial, flash settings backend, and the
+- [x] Full port layer: stepper (TIM2 step-rate / TIM3 pulse-width engine), serial
+      (USART1 ring + ISRs), flash settings backend, spindle (TIM1 PWM), and the
       `cpu_map.h` GPIO-compat layer for grbl's AVR-coupled core files.
-- [ ] grbl integration + v1 features (relay/M4, laser/M7, basic M6, host serial).
-- [ ] v2: offline-controller UI, SD job-run, hostlink.  v3: rich ATC touch-off.
+- [x] grbl core integration — full image links grbl + port surface + panel UI
+      (49% of the 96 KB slot); **motion bench-proven** (real 20.00 mm move, 2026-12-10).
+      The offline panel is a live machine console: real WPos DRO, alarm-gated controls
+      (`features/ui_adapter/`, spec 19 §5).
+- [ ] v1 feature closure: relay/M4, laser/M7 ($32), M3 parity items.
+- [ ] v2: SD job-run, hostlink.  v3: rich ATC touch-off.
 
 ## Building
 
@@ -104,7 +109,7 @@ git submodule update --init       # fetch the pinned gnea/grbl library (grbl/)
 make test                         # host unit tests (mocked HAL, no hardware)
 make size                         # grbl core ARM size probe vs the 96 KB slot
 make banner                       # minimal boot+UART test firmware -> build/banner/firmware.bin
-make firmware                     # full firmware (WIP)
+make firmware                     # full firmware (grbl + port surface + panel UI) -> build/firmware/firmware.bin
 ```
 
 The Makefile auto-detects the project-local `toolchain/`. Homebrew's

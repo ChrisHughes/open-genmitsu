@@ -14,18 +14,23 @@ README; open questions + assumptions ledger A1–A18 in `docs/spec/11_OPEN_QUEST
 as architectural reference** (grblHAL does not fit the 96 KB app slot on the confirmed
 128 KB GD32F103CBT6 — see below + `docs/spike_grblhal_size.md`).
 
-**Build phase — in progress.** v1 foundation committed (lean, host-only baseline):
-grbl 1.1h as an unmodified git submodule, board profile, air-assist relay feature + 18 host
-unit tests, AVR-compat shims, project-local toolchain + Makefile (`make test` /
-`size` / `banner`). **Port-layer first cut landed** (`hal/gd32f103/`: register
-header sourced from ST CMSIS, startup/vector-table, linker @0x6800, SystemInit
-clock HSE→PLL 72 MHz with HSI fallback, USART1) + a **banner test firmware**
-(`make banner` → 1,156 B). The user flashed it over SD — **the stock bootloader's
-SD update chain is proven with our own image** (boot validated 2026-12-07:
-banner text captured on /dev/cu.usbserial-10 after an SD update —
-`docs/bench_evidence.md`). **Next:** full port layer (stepper timer-ISR, serial, flash settings
-backend) + the `cpu_map.h` GPIO-compat layer for grbl's 5 AVR-coupled core files
-(A18) + spindle_control replacement (A19) → grbl integration → v1 features.
+**Build phase — in progress; M2 (grbl core integration) LANDED + motion bench-proven,
+panel UI integrated (v1 conclusion 2026-12-12).** v1 foundation committed (lean, host-only
+baseline): grbl 1.1h as an unmodified git submodule, board profile, air-assist relay
+feature, AVR-compat shims, project-local toolchain + Makefile. The full port surface
+landed (`hal/gd32f103/`: register header from ST CMSIS, startup/vector-table, linker
+@0x6800, SystemInit HSE→PLL 72 MHz, USART1, `cpu_map.h` GPIO-compat A18, stepper TIM2/3
+engine, serial ring+ISRs, spindle TIM1 A19, flash settings backend, `main_gd32.c`);
+**motion bench-proven 2026-12-10** (real 20.00 mm move, commits `fb0f696`/`6f690cb`).
+The stock bootloader's SD update chain is proven with our own images (banner text
+captured on /dev/cu.usbserial-10 — `docs/bench_evidence.md`). The offline panel UI
+(`features/ui` + `ui_panel3018` + `ui_gd32` binding, bench-rounds 1–5b owner-verified)
+is now **integrated into the firmware image** via `features/ui_adapter/` + the serial
+idle-hook/inject seams + `ui_machine_gd32` glue: the panel is a live machine console
+(real grbl WPos DRO, three-layer alarm gating), firmware **47,220 B / 96,256 B (49%)**.
+**Next:** M3 parity (laser `$32`, settings-page offsets A7, units question, homing-gating
+call) + owner 24 V E-stop/limit walk-through → v1 feature closure (relay/M4, laser/M7,
+SD-update polish).
 v1 scope = core + GD32 HAL + board profile + relay/M4 + laser/M7 +
 SD-update image + host serial + unit-test/sim harness (**M6/T-codes deferred to
 post-parity** per owner 2026-12-07); panel UI / SD-run / hostlink = v2; rich ATC
@@ -73,13 +78,14 @@ lower-friction base:
 | `docs/spec/` | the clean-room functional spec (00–14 + README index). Read `README.md` first. This is the contract for the build. |
 | `docs/spike_grblhal_size.md` | grblHAL flash-budget spike + D-3 evidence/decision. |
 | `grbl/` | **git submodule**: gnea/grbl 1.1h @ `bfb67f0`, **unmodified** (NO-EDIT; library at `grbl/grbl/`; see `docs/PROVENANCE_grbl.md`). |
-| `hal/gd32f103/` | GD32F103 HAL: `avr_compat/` shims (so vendored `grbl.h` compiles for ARM); startup/clock/gpio/uart/tim/flash land here. |
+| `hal/gd32f103/` | GD32F103 HAL + port surface: `avr_compat/` shims (so vendored `grbl.h` compiles for ARM); startup/clock/gpio/uart, `cpu_map_gd32` (A18), stepper/serial/spindle/eeprom/flash, `main_gd32.c`, panel-UI glue `ui_machine_gd32` + `ui_gd32`/`lcd_gd32`/`adc_gd32`/`spi_gd32` bindings. |
 | `hal/board/3018_prover_v2/` | board profile: `board_config.h` capability flags + pin map (spec `04`). |
-| `features/` | hardware-agnostic feature modules: `air_assist.{c,h}` (relay/M4 mapping, mockable seam). |
+| `features/` | hardware-agnostic feature modules: `air_assist.{c,h}` (relay/M4 mapping), `ui/` + `ui_panel3018/` (panel UI state machine, spec 19), `keypad.c`, `ui_adapter/` (panel↔grbl mapping — the integration seam). |
+| `drivers/st7735/` | bare-metal ST7735S driver + 5x7 font renderer (panel LCD). |
 | `test/host/` | host unit tests (mocked HAL). Run via `make test`. |
 | `tools/bench/` | stdlib-only live-bench tooling: `usb_probe.py` (probe/pins/mon/send), `bench_seq.py` (one-shot jog/home diagnostic). |
 | `tools/setup-toolchain.sh` | fetches the project-local Arm GNU Toolchain (with newlib) into gitignored `toolchain/`. |
-| `Makefile` | `test` (host), `size` (ARM core probe), `banner` (boot+UART test firmware), `firmware` (WIP). Auto-detects `toolchain/`. |
+| `Makefile` | `test` (host), `size` (ARM core probe), `banner`, `iotest`/`spindletest`/`steptest`/`paneltest`/`sdtest`/`uitest` (bench images), `firmware` (full image @0x6800 + size/constraint checks), `firmware_rt`/`firmware_dbg` (diagnostics). Auto-detects `toolchain/`. |
 | `README.md` | Public-facing project intro: goals, the 96 KB constraint, architecture, build, flashing. |
 | `docs/flashing_runbook.md` | Flash / recovery procedure + brick-avoidance rules. |
 | `AGENTS.md` | this file. |
@@ -117,7 +123,9 @@ documentation, not something to open from here.
 - **grblHAL does not fit** (169 KB core / 193 KB with SD — `docs/spike_grblhal_size.md`).
 - **Lean base:** grbl 1.1h portable core = 13,879 B (-Os); plus the 5 AVR-coupled
   GPIO files (need `cpu_map.h` compat — A18), spindle_control (A19), the port layer,
-  and features. Banner test image = 1,156 B. Tracked via `make size`; v1 target is a
+  and features. **Current `make firmware` image (grbl + full port surface + panel UI):
+  47,220 B = 49.1% of the slot**, RAM ≈ 6.7 KB / 20 KB. Banner test image = 1,160 B.
+  Tracked via `make size` / `make firmware`; v1 target is a
   comfortable fit well under 96 KB (core + HAL + relay/laser/M6 + host serial; no
   SD/FAT in v1).
 - **RAM = 20 KB** (banner image uses ~3 KB). grblHAL's sd variant wanted 88–89% —
@@ -161,8 +169,25 @@ documentation, not something to open from here.
    bases, or board names; machine specificity lives only in `hal/board/<board>/`
    (pins + capability flags) and `hal/<mcu>/` (`10` §4c).
 
-## Current snapshot (2025-12-06)
+## Current snapshot (2026-12-12)
 
+- **Now:** M2 (grbl core integration) landed + **motion bench-proven** (real 20.00 mm move,
+  2026-12-10, commits `fb0f696`/`6f690cb` — feed-scaling overflow fix, e-stop polarity,
+  limits, Z direction). Full port surface in `make firmware` (grbl + serial/stepper/spindle/
+  eeprom/flash + board init). **Panel UI integrated (v1 conclusion):** `features/ui_adapter/`
+  (hardware-agnostic action↔grbl mapping, 72/72 host checks) + serial idle-hook/inject seams
+  (`serial_gd32.c`) + `hal/gd32f103/ui_machine_gd32.c` glue; `main_gd32.c` starts it after
+  `sys.state` setup; firmware **47,220 B / 96,256 B (49.1%)** FIT, RAM ≈ 6.7 KB / 20 KB,
+  vendor-bootloader constraints OK. Panel = live machine console: real grbl WPos DRO
+  (report.c formula), alarm gating three-layer (`ui_emit_action` + adapter + grbl STATE_ALARM),
+  ack = `mc_reset()` (host-0x18 parity), 1 Hz serial heartbeat + key/action traces.
+  Awaiting owner re-flash/bench. **Next:** M3 parity (laser `$32`, settings offsets A7,
+  units-on-screen, GCODE/homing-gating call) + 24 V E-stop/limit walk-through → v1 closure.
+- Panel UI bench history (rounds 1–5b, all owner-verified): boot splash + 4×4 MENU, 2×2 jog
+  grid + DRO, SD hot-plug, E-stop/limit pin monitor, alarm UX rework (edge-tracked banner,
+  ack-holds-assertion), 4c safety gating (triangle + action-seam lockout), round-5 fixes
+  (rect corner/size geometry, integer-only formatters — newlib-nano drops `%f`), 5b
+  step-derived display precision. uitest image 14,776 B (log-only harness, no grbl).
 - Resolved: flash map & settings storage (1 KB FMC page @0x1E000, magic 0x0B + checksum),
   boot flow + version/encryption gate (app-side; replaced by our image; SD contract =
   filename/placement/reset-vector), protocol (realtime table, status fields, `Pn:` only
@@ -172,8 +197,9 @@ documentation, not something to open from here.
   stock fw** (owner-verified 2026-12-07 — the earlier "no MPG in stock fw" agent
   claim was wrong; spec 04 §4c corrected, ledger A20), PA3 eliminated.
 - Open (bench-optional / config knobs): step/dir split PA4-vs-PA15 + X/Z second signals
-  (T1 software test in `14` §4), Z dir inversion (A14), planner parity (A1), panel byte
+  (T1 software test in `14` §4), planner parity (A1), panel byte
   protocol (A5, out of scope v1), settings-page offsets (A7), GD32 register compat (A10).
+  Z dir inversion (A14) **resolved 2026-12-10** (invert knob off + bench-verified, `6f690cb`).
 - Bench facts: board currently Idle; Z inverted in operator's Candle; optos encapsulated
   (no visual step/dir LEDs); PA4/PA15 fine-pitch — do not probe energized.
 - 2026-12-06/07: repo initialized; spec + bench tooling imported. **D-3 resolved

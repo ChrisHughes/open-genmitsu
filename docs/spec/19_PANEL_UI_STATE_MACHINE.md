@@ -210,6 +210,49 @@ zero actions are never gated, so recovery cannot deadlock. The backend remains t
 authority: grbl 1.1h natively refuses motion in STATE_ALARM, and the adapter must map all motion
 through grbl — never drive steppers/spindle directly while an alarm is up.
 
+**Landed (panel milestone, grbl-integration session — the firmware image IS the panel console).**
+The adapter above is now real, hardware-agnostic and host-tested
+(`features/ui_adapter/ui_adapter.{c,h}`, 72/72 checks):
+
+- **Outbound** — `ui_adapter_format_action()` maps every `ui_action_t` to grbl input:
+  `JOG` → `$J=G91 {axis}{±}{dist:.2f} F{feed}` (F omitted when ≤ 0), `SPINDLE` → `M3`/`M4 S{rpm}`
+  / `M5`, `GCODE` → verbatim passthrough, `ZERO` → `G92 {axis}0 …` subset of the axis mask,
+  `ZERO_CLEAR` → `G92.1`, `STATUS_REQ` → the `EXEC_STATUS_REPORT` flag (host `?` equivalent),
+  `REALTIME` → emit codes the glue turns into the same actions grbl's RX ISR takes for
+  `0x18` (`mc_reset()`) / feed-hold (`EXEC_FEED_HOLD`). Settings: only `SPINDLE_RPM` has a
+  grbl 1.1h home (`$30`, clamped 0..65535); the other four vendor settings stay panel-local
+  (no grbl equivalent — persistence is the M3 / ledger A17 seam). Integer-only formatting
+  (round-5 rule) + bounded 32-bit math throughout.
+- **Injection path** — lines go through `serial_inject_line()` (port surface, `serial_gd32.c`):
+  a PRIMASK-guarded write into the RX ring, the exact path host input takes. grbl's own parser,
+  line handling, and STATE_ALARM lockout therefore apply unchanged to panel commands — the
+  alarm invariant above is enforced three times over (`ui_emit_action`, the adapter path,
+  grbl itself). Best-effort: a full ring drops the remainder (UI lines are short).
+- **Clock** — `protocol_main_loop()` spin-calls `serial_read()` while the RX ring is empty
+  (grbl's own idle spin); `serial_read()`'s empty path calls a registered idle hook
+  (`serial_set_idle_hook`). The UI runs cooperatively off that hook — no grbl edits, no extra
+  timer ISR: key scan 20 ms, UI tick 50 ms, status refresh 100 ms, throttled by the DWT cycle
+  counter (free-running, no ISR). Known limitation: during a planner-full busy-wait the UI
+  briefly pauses and resumes when grbl drains; a full-screen redraw costs a few ms of polled
+  SPI2 while incoming bytes keep buffering in the RX ring (ISR-driven) — ample headroom at
+  115200 for panel-era traffic (hostlink streaming is v2).
+- **Inbound** — `ui_adapter_status_update()` fills `ui_status_t` from a plain machine snapshot:
+  grbl state bitflags → {alarm, mstate} priority mapping (alarm/sleep > door/hold > jog >
+  cycle/homing > idle), WPos via grbl's report.c formula
+  (`machine − (coord_system + coord_offset [+ tool_length_offset on the TLO axis])`, steps → mm
+  with a divide-by-zero/NaN guard), physical E-stop OR'd into `alarm` (the pin wins — matches
+  the bench-verified uitest semantics), limit pins masked to the three axis bits. The glue
+  change-detects the snapshot (`ui_set_status` always dirties) so an idle panel costs zero LCD
+  traffic; the DRO refreshes at the 100 ms cadence during motion. `sd_inserted` is false in the
+  v1 firmware (no SD feature — P3); spindle/feed readouts are commanded-state tracking.
+- **Wiring** — `hal/gd32f103/ui_machine_gd32.{c,h}` is the only UI TU that links grbl globals;
+  `main_gd32.c` calls `ui_machine_gd32_start()` once (after pin/serial/settings init and the
+  `sys.state` setup). The reset loop is untouched. `syscalls_gd32.o` joins the firmware link
+  (the panel's integer-only `snprintf` pulls newlib's stdio/malloc machinery — the same
+  `_sbrk` shim the bench images already use).
+
+Image budget after integration: **47,220 B / 96,256 B slot (49%)**, RAM ≈ 6.7 KB / 20 KB.
+
 ## 6. Future use-case extension points
 
 - **ATC (G3):** `features/atc` = T-code + fixture-station state machine **built on the jog/probe

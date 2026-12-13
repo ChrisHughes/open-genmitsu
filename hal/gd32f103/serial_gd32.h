@@ -29,4 +29,34 @@ void USART1_IRQHandler(void);
 /* USART1 bring-up (clocks / PA9-TX / PA10-RX / BRR / UE|TE|RE). */
 void uart1_init(uint32_t baud);
 
+/* ---- panel UI integration hooks (panel milestone; spec 19 §5) ----
+   Two additions on this port file, both main-loop-context, both documented
+   in ui_machine_gd32.c / spec 19 §5. Neither changes grbl-facing behavior:
+   with no hook registered and no injection, serial_read/serial_write behave
+   exactly as the verbatim grbl ring layer. */
+
+/* Idle hook: called from serial_read() whenever the RX ring is empty — i.e.
+   inside grbl's own idle spin ("this is also where Grbl idles while waiting
+   for something to do", grbl protocol.c). That gives the panel UI a
+   cooperative clock without editing grbl. The hook MUST be bounded and
+   non-blocking: it runs between every polled character, and while it runs
+   incoming bytes still buffer in the RX ring via the RX ISR. NULL removes
+   the hook. */
+void serial_set_idle_hook(void (*fn)(void *user), void *user);
+
+/* Inject one G-code line into the RX ring — the exact path host input takes,
+   so grbl's parsing, line handling, and alarm lockout apply unchanged to
+   UI-generated commands. A '\n' is appended automatically (grbl processes
+   the line at EOL). Constraints:
+     - printable ASCII only; grbl realtime characters (0x18, '!', '~', '?',
+       0x80+) are intercepted by the RX ISR, not the ring, and must not be
+       injected (UI realtime intents go through the EXEC flags instead).
+     - best-effort: if the ring is full the remainder (and the newline) is
+       dropped — UI lines are short; a full ring means something else is
+       streaming faster than we inject.
+     - the RX ring has two producers (this + the RX ISR), so the write is
+       PRIMASK-guarded on the Cortex-M target (host unit test: single-thread,
+       guard compiles out). */
+void serial_inject_line(const char *s);
+
 #endif /* SERIAL_GD32_H */
