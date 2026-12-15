@@ -218,9 +218,29 @@ static uint32_t      g_sd_last_elapsed;/* last elapsed_s published (change detec
 static bool          g_sd_done_seen;   /* DONE edge already routed to the DONE screen*/
 static bool          g_sd_error_seen;  /* ERROR edge already routed (stop -> browser)*/
 
+/* SD MOUNT WATCHDOG (boot-lockup fix, owner bench 2026-12-14). A DWT cycle
+   deadline, armed ONLY for the duration of sd_mount_and_list()'s FAT phase.
+   sd_disk_read() is the single I/O chokepoint for the whole mount + root
+   enumeration, so checking the deadline there bounds the ENTIRE mount no matter
+   which loop is walking: a corrupt/circular FAT32 cluster chain (sdfat_walk_root
+   has no cycle guard), a wedged card, anything. On expiry sd_disk_read() returns
+   an error, fat_get() then yields 0xFFFFFFFF, fat_is_end() is true, and every
+   read-driven walk exits cleanly. 0 = inactive (job file reads are NOT bounded
+   by this). Wrap-safe via signed difference. The boot must never be able to hang
+   on a removable card. */
+static volatile uint32_t g_mount_deadline_cyc;
+#define SD_MOUNT_DEADLINE_MS  2000u   /* legit mount ~100 ms; 20x headroom */
+
 /* sd_fat disk-read callback: read `count` consecutive 512-B sectors via sd_gd32. */
 static int sd_disk_read(uint32_t sector, uint8_t *buf, uint32_t count)
 {
+  /* Mount-watchdog chokepoint: while a mount deadline is armed, abort the read
+     once it expires so a non-terminating FAT walk (circular cluster chain, etc.)
+     can never hang the boot. Inactive (0) during normal job file reads. */
+  if (g_mount_deadline_cyc != 0u &&
+      (int32_t)(DWT_CYCCNT_REG - g_mount_deadline_cyc) >= 0) {
+    return SD_ERR_CMD;
+  }
   return sd_read_blocks(sector, buf, count);
 }
 
@@ -270,18 +290,30 @@ static bool sd_mount_and_list(void)
 {
   g_sd_mounted = 0;
   g_sd_count   = 0;
+  uart1_send_string("[sd] mount begin\r\n");
   if (sd_init() != SD_ERR_NONE) {
     uart1_send_string("[sd] no card (init failed)\r\n");
     return false;
   }
+  /* Arm the mount watchdog for the FAT phase only (sd_init is bounded by its own
+     response budgets + the spi2_xfer timeout). sd_disk_read() checks this
+     deadline, so mount + root enumeration cannot hang the boot even on a
+     corrupt/circular FAT or a wedged card. */
+  g_mount_deadline_cyc = DWT_CYCCNT_REG + (SD_MOUNT_DEADLINE_MS * CYCLES_PER_MS);
+  uart1_send_string("[sd] fat mount begin\r\n");
+  bool ok = true;
   if (sdfat_mount(&g_fs, sd_disk_read) != 0) {
     uart1_send_string("[sd] card present but no FAT (mount failed)\r\n");
-    return false;
+    ok = false;
+  } else {
+    uart1_send_string("[sd] root list begin\r\n");
+    if (sdfat_list_root(&g_fs, sd_enum_cb, NULL) != 0) {
+      uart1_send_string("[sd] root enumeration failed\r\n");
+      ok = false;
+    }
   }
-  if (sdfat_list_root(&g_fs, sd_enum_cb, NULL) != 0) {
-    uart1_send_string("[sd] root enumeration failed\r\n");
-    return false;
-  }
+  g_mount_deadline_cyc = 0;   /* disarm the watchdog (job reads are unbounded) */
+  if (!ok) { return false; }
   g_sd_mounted = 1;
   ui_panel3018_set_files(&g_ui, (const char *const *)g_sd_names, g_sd_count);
   uart1_send_string("[sd] mounted, ");
@@ -883,6 +915,7 @@ void ui_machine_gd32_start(void)
   DEMCR_REG |= DEMCR_TRCENA;
   DWT_CTRL_REG |= DWT_CTRL_CYCCNTENA;
   g_last_cyc = DWT_CYCCNT_REG;
+  uart1_send_string("[boot] ui glue start\r\n");
 
   /* Self-check: the counter must advance. If it does not (debug block
      locked on some clones), the UI clock would be dead — say so on serial
@@ -897,6 +930,7 @@ void ui_machine_gd32_start(void)
 
   ui_gd32_set_key_logger(on_key, NULL);
   ui_gd32_init(&g_ui, on_action, NULL);   /* LCD + keypad up; first screen painted */
+  uart1_send_string("[boot] splash painted\r\n");
 
   /* Motion gate (features/motion_gate): the MPG's direct emit path. Same sink
      the UI uses (on_action), so pendant jog and panel jog land on the identical

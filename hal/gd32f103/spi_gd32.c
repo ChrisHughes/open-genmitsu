@@ -26,6 +26,18 @@
 #define SPI2_MISO_PIN  BOARD_SD_MISO_PIN
 #define SPI2_MOSI_PIN  BOARD_SD_MOSI_PIN
 
+/* Per-byte bound on the TBE/RBNE polling loops in spi2_xfer(). The slowest
+   legitimate byte is the SD *init* clock (SPI_PSC_128 = 281 kHz => ~28 us/byte,
+   ~400-800 poll iterations at 72 MHz); this cap (~0.6-1.1 ms) is >10x that, so
+   it never fires on healthy traffic but DOES bound a true bus/peripheral stall.
+   Without it a stuck SPI2 (or a card that stops clocking mid-read) hangs the CPU
+   forever — and because the panel LCD shares this bus, an unbounded wait here
+   freezes the whole UI and, at boot, wedges sd_mount_and_list() before grbl's
+   reset loop ever starts (owner bench 2026-12-14: boot-splash lockup). On
+   timeout we return 0xFF, which the SD driver already reads as "no response"
+   (sd_cmd checks r1 != 0xFF), so a stall degrades to a clean mount failure. */
+#define SPI2_XFER_TIMEOUT  0x2000u
+
 void spi2_init(uint32_t psc)
 {
   gpio_clock_enable(SPI2_PORT);
@@ -67,11 +79,14 @@ void spi2_cs(bool assert)
 
 uint8_t spi2_xfer(uint8_t tx)
 {
-  /* Wait for the transmit buffer to be empty, then push the byte. */
-  while ((SPI2_STAT & SPI_STAT_TBE) == 0) { }
+  /* Wait for the transmit buffer to be empty, then push the byte. Bounded by
+     SPI2_XFER_TIMEOUT so a stalled bus can never hang the caller (see note). */
+  uint32_t t = SPI2_XFER_TIMEOUT;
+  while ((SPI2_STAT & SPI_STAT_TBE) == 0) { if (--t == 0u) { return 0xFFu; } }
   SPI2_DATA = tx;
   /* Wait for the received byte, then read it (clears RBNE). */
-  while ((SPI2_STAT & SPI_STAT_RBNE) == 0) { }
+  t = SPI2_XFER_TIMEOUT;
+  while ((SPI2_STAT & SPI_STAT_RBNE) == 0) { if (--t == 0u) { return 0xFFu; } }
   uint8_t rx = (uint8_t)SPI2_DATA;
   /* Clear a receive-overrun if one latched (read DATA then STAT per UM). */
   if (SPI2_STAT & SPI_STAT_RXORERR) { (void)SPI2_DATA; (void)SPI2_STAT; }
