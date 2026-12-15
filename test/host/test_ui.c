@@ -163,9 +163,10 @@ int main(void)
 
   /* ---- MENU: cursor on Prepare(1); wrap to Jog(0) then ENTER -> JOG.
      The hub has no Back item anymore (owner 2026-12-12 round 3: it led to a
-     dead-end splash page), so Set wraps straight to Jog. ---- */
+     dead-end splash page), so the wrap now runs Set -> Home -> Jog. ---- */
   press(&g_ui, KEY_SELECT);            /* Prepare -> Set */
-  press(&g_ui, KEY_SELECT);            /* Set -> Jog (wrap) */
+  press(&g_ui, KEY_SELECT);            /* Set -> Home */
+  press(&g_ui, KEY_SELECT);            /* Home -> Jog (wrap) */
   press(&g_ui, KEY_BACK);              /* ENTER on Jog -> JOG */
   check(ui_mode(&g_ui) == UI_MODE_JOG, "MENU wrap to Jog + ENTER -> JOG");
 
@@ -234,19 +235,20 @@ int main(void)
         "settings row shows label + live value");
   check(strstr(g_text_dump, "Spindle: 1000") != NULL,
         "settings row shows the default rpm value");
-  check(strstr(g_text_dump, "Probe Ht: 0") != NULL,
+  check(strstr(g_text_dump, "Probe Ht: 1") != NULL,
         "step-1 fields show no decimals (precision matches the step)");
-  /* Probe Ht (step 1): X+ -> "Probe Ht: 1", never "1.000" (owner 2026-12-12:
-     displayed precision must not exceed what the X± step can produce) */
+  /* Probe Ht (step 1, default 1): X+ -> "Probe Ht: 2", never "2.000"
+     (owner 2026-12-12: displayed precision must not exceed what the X±
+     step can produce) */
   press(&g_ui, KEY_SELECT);            /* cursor 0 -> 1 (Spindle)  */
   press(&g_ui, KEY_SELECT);            /* 1 -> 2 (Probe Feed)      */
   press(&g_ui, KEY_SELECT);            /* 2 -> 3 (Probe Ht)        */
-  press(&g_ui, KEY_X_PLUS);            /* 0 + step(1) = 1          */
+  press(&g_ui, KEY_X_PLUS);            /* 1 + step(1) = 2          */
   g_text_count = 0; g_text_dump[0] = '\0';
   ui_draw(&g_ui);
-  check(strstr(g_text_dump, "Probe Ht: 1|") != NULL,
+  check(strstr(g_text_dump, "Probe Ht: 2|") != NULL,
         "Probe Ht after X+ shows the integer value");
-  check(strstr(g_text_dump, "Probe Ht: 1.000") == NULL,
+  check(strstr(g_text_dump, "Probe Ht: 2.000") == NULL,
         "Probe Ht never shows step-exceeding decimals");
 
   /* ---- Rendering: DRO shows axes; status bar shows page + SD ---- */
@@ -313,8 +315,8 @@ int main(void)
   ui_push_event(&g_ui, &tev);
   check(ui_mode(&g_ui) == UI_MODE_ALARM, "alarm assert -> ALARM screen (auto)");
   press(&g_ui, KEY_BACK);              /* one-key ack */
-  check(g_nrec >= 1 && g_recs[g_nrec-1].kind == UI_ACTION_REALTIME,
-        "ALARM ack emits REALTIME reset");
+  check(g_nrec >= 1 && g_recs[g_nrec-1].kind == UI_ACTION_UNLOCK,
+        "ALARM ack emits UNLOCK ($X — the real alarm-lock release, finding 4)");
   check(ui_mode(&g_ui) == UI_MODE_MENU, "ALARM ack -> MENU");
   ui_push_event(&g_ui, &tev);          /* alarm still up: the ack must HOLD */
   ui_push_event(&g_ui, &tev);
@@ -334,6 +336,30 @@ int main(void)
   ui_set_status(&g_ui, &st);
   ui_push_event(&g_ui, &tev);
   check(ui_mode(&g_ui) == UI_MODE_MENU, "state cleared -> screen clears (auto)");
+  /* ---- Alarm cause text (owner probe fault, 2026-12-14): the overlay must
+     name the ACTUAL cause, never a guessed e-stop. A grbl alarm with the E-stop
+     pin clear and no limit (e.g. a probe failure) shows a neutral cause; a real
+     e-stop (pin engaged) shows "e-stop / reset". ---- */
+  fresh_ui();
+  press(&g_ui, KEY_SELECT);            /* STATUS -> MENU */
+  memset(&st, 0, sizeof(st));
+  st.alarm         = true;             /* grbl alarm (probe fail / hard-check) */
+  st.estop_pressed = false;
+  st.limit_pins    = 0;
+  ui_set_status(&g_ui, &st);
+  ui_push_event(&g_ui, &tev);          /* tick -> ALARM screen */
+  check(ui_mode(&g_ui) == UI_MODE_ALARM, "grbl alarm -> ALARM screen");
+  g_text_count = 0; g_text_dump[0] = '\0';
+  ui_draw(&g_ui);
+  check(strstr(g_text_dump, "e-stop") == NULL,
+        "non-e-stop alarm does NOT claim e-stop (probe-fault fix)");
+  /* a real e-stop (pin engaged) still reads e-stop */
+  st.estop_pressed = true;
+  ui_set_status(&g_ui, &st);
+  g_text_count = 0; g_text_dump[0] = '\0';
+  ui_draw(&g_ui);
+  check(strstr(g_text_dump, "e-stop") != NULL,
+        "e-stop pin engaged -> overlay shows e-stop");
   /* the alarm overrides the boot splash too (safety first) */
   fresh_ui();
   memset(&st, 0, sizeof(st));
@@ -348,7 +374,8 @@ int main(void)
      up: (a) the status bar keeps warning (triangle = rects, so count them —
      the alarm frame draws more than the quiet frame), and (b) the action seam
      emits NO motion/energizing intent — the fault must actually clear first.
-     Recovery channels stay open (the ack's REALTIME reset above is the proof). ---- */
+     Recovery channels stay open (the ack's UNLOCK emission above is the
+     proof). ---- */
   fresh_ui();
   press(&g_ui, KEY_SELECT);            /* STATUS -> MENU */
   memset(&st, 0, sizeof(st));
@@ -399,16 +426,31 @@ int main(void)
   press(&g_ui, KEY_X_PLUS);
   check(g_nrec == n + 1 && g_recs[g_nrec - 1].kind == UI_ACTION_JOG,
         "jog key works again once the fault clears");
-  /* recovery is never gated: the ALARM-screen ack's REALTIME reset still
-     emits while status.alarm is up (covered by "ALARM ack emits REALTIME
-     reset" above — asserted here once more via a fresh assertion) */
+  /* recovery is never gated: the ALARM-screen ack (UNLOCK/$X — owner bench
+     2026-12-13 finding 4 replaced the old RT-reset ack, which provably could
+     not clear the alarm) still emits while status.alarm is up — asserted here
+     once more via a fresh assertion */
   st.alarm = true;
   ui_set_status(&g_ui, &st);
   ui_push_event(&g_ui, &tev);          /* rising edge -> ALARM screen */
   g_nrec = 0;
   press(&g_ui, KEY_BACK);              /* ack */
-  check(g_nrec == 1 && g_recs[0].kind == UI_ACTION_REALTIME,
-        "REALTIME reset not gated by the alarm");
+  check(g_nrec == 1 && g_recs[0].kind == UI_ACTION_UNLOCK,
+        "ALARM ack (UNLOCK) not gated by the alarm");
+  /* UNLOCK is the recovery path itself (owner 2026-12-12): it must pass the
+     alarm gate even while the fault is live. SAFETY NOTE: this emits $X, which
+     clears grbl's lock — but the panel's MOTION gating is what honors the
+     physical E-stop (the adapter ORs the E-stop pin into status.alarm), so
+     unlock can never enable jog/MPG while the E-stop is depressed. */
+  {
+    ui_action_t ua;
+    memset(&ua, 0, sizeof(ua));
+    ua.kind = UI_ACTION_UNLOCK;
+    g_nrec = 0;
+    ui_emit_action(&g_ui, &ua);
+    check(g_nrec == 1 && g_recs[0].kind == UI_ACTION_UNLOCK,
+          "UNLOCK not gated by the alarm (recovery path)");
+  }
   /* status bar LIM indicator while a limit pin is tripped (active-high) */
   fresh_ui();
   press(&g_ui, KEY_SELECT);            /* STATUS -> MENU */
@@ -427,10 +469,307 @@ int main(void)
   ui_draw(&g_ui);
   check(strstr(g_text_dump, "Jog")  != NULL &&
         strstr(g_text_dump, "Prep") != NULL &&
-        strstr(g_text_dump, "Set")  != NULL,
-        "MENU grid shows all hub labels");
+        strstr(g_text_dump, "Set")  != NULL &&
+        strstr(g_text_dump, "Home") != NULL,
+        "MENU grid shows all hub labels (incl. Home)");
   check(strstr(g_text_dump, "Back") == NULL,
         "MENU has no Back item (root hub)");
+  /* Unlock is context-dependent (owner 2026-12-12): hidden while unlocked,
+     appears in the grid while the machine is locked (status.alarm). Drawn
+     without a tick, so the mode stays MENU and menu_draw's visible-count
+     logic is what's under test. */
+  check(strstr(g_text_dump, "Unlock") == NULL,
+        "MENU hides Unlock while unlocked");
+  {
+    ui_status_t lst;
+    memset(&lst, 0, sizeof(lst));
+    lst.alarm = true;
+    ui_set_status(&g_ui, &lst);
+    g_text_dump[0] = '\0';
+    ui_draw(&g_ui);
+    check(strstr(g_text_dump, "Unlock") != NULL,
+          "MENU shows Unlock while locked");
+  }
+
+  /* ---- Dynamic 4th hub tile (owner 2026-12-13; homed->Start 2026-12-14):
+     the context tile (index 3) shows the machine's most likely next action,
+     driven by status:
+       locked       -> Unlock ($X)   [label covered above]
+       not homed    -> Home   ($H)
+       homed        -> Start  (SD browser; SD *detection* is a P3 seam, so the
+                              tile no longer gates on sd_inserted)
+     Cursor starts on Jog(0); 3 SELECTs reach the context tile, ENTER
+     activates it. Key events are processed synchronously (ui_push_event ->
+     on_event) and the alarm banner only auto-appears on a TICK, so these run
+     without a tick and stay in MENU. ---- */
+  /* (a) not homed, unlocked -> context = Home; activation emits HOME. */
+  fresh_ui();
+  press(&g_ui, KEY_SELECT);            /* STATUS -> MENU (cursor Jog) */
+  {
+    ui_status_t cs;
+    memset(&cs, 0, sizeof(cs));        /* alarm=0, homed=0, sd=0 */
+    ui_set_status(&g_ui, &cs);
+    press(&g_ui, KEY_SELECT);          /* -> Prep    */
+    press(&g_ui, KEY_SELECT);          /* -> Set     */
+    press(&g_ui, KEY_SELECT);          /* -> Context */
+    g_nrec = 0;
+    press(&g_ui, KEY_BACK);            /* ENTER on Context */
+    check(g_nrec == 1 && g_recs[0].kind == UI_ACTION_HOME,
+          "context tile (not homed) emits HOME");
+    check(ui_mode(&g_ui) == UI_MODE_MENU, "context HOME stays on MENU");
+  }
+  /* (b) homed + SD inserted -> context = Start; activation opens the SD
+         browser (P3 stub). */
+  fresh_ui();
+  press(&g_ui, KEY_SELECT);            /* STATUS -> MENU */
+  {
+    ui_status_t cs;
+    memset(&cs, 0, sizeof(cs));
+    cs.homed       = true;
+    cs.sd_inserted = true;
+    ui_set_status(&g_ui, &cs);
+    g_text_dump[0] = '\0';
+    ui_draw(&g_ui);
+    check(strstr(g_text_dump, "Start") != NULL,
+          "context tile (homed + SD) shows Start");
+    press(&g_ui, KEY_SELECT);          /* -> Prep */
+    press(&g_ui, KEY_SELECT);          /* -> Set  */
+    press(&g_ui, KEY_SELECT);          /* -> Context */
+    press(&g_ui, KEY_BACK);            /* ENTER on Context */
+    check(ui_mode(&g_ui) == UI_MODE_FILE,
+          "context tile (homed + SD) opens SD browser");
+  }
+  /* (c) homed, no SD -> context is STILL Start (owner 2026-12-14, report #5
+         item 3: the tile offers the SD job-start action whenever homed; SD
+         *detection* is a P3 seam, so sd_inserted no longer gates the tile).
+         Activation opens the SD browser, same as (b). */
+  fresh_ui();
+  press(&g_ui, KEY_SELECT);            /* STATUS -> MENU */
+  {
+    ui_status_t cs;
+    memset(&cs, 0, sizeof(cs));
+    cs.homed = true;                   /* sd_inserted stays false */
+    ui_set_status(&g_ui, &cs);
+    g_text_dump[0] = '\0';
+    ui_draw(&g_ui);
+    check(strstr(g_text_dump, "Start") != NULL,
+          "context tile (homed, no SD) shows Start");
+    press(&g_ui, KEY_SELECT);          /* -> Prep */
+    press(&g_ui, KEY_SELECT);          /* -> Set  */
+    press(&g_ui, KEY_SELECT);          /* -> Context */
+    press(&g_ui, KEY_BACK);            /* ENTER on Context */
+    check(ui_mode(&g_ui) == UI_MODE_FILE,
+          "context tile (homed, no SD) opens SD browser");
+  }
+
+  /* ---- PREPARE Home item is context-aware (owner 2026-12-14, mirrors the
+     MENU hub context tile above): homed -> "SD Card" (opens the SD browser);
+     not homed -> "Home" (emits $H, covered in the PREPARE block near the top).
+     Here: homed, so the Home slot must offer SD card use, not sit on Home. ---- */
+  fresh_ui();
+  press(&g_ui, KEY_SELECT);            /* STATUS -> MENU (cursor Jog) */
+  {
+    ui_status_t cs;
+    memset(&cs, 0, sizeof(cs));
+    cs.homed = true;
+    ui_set_status(&g_ui, &cs);
+    press(&g_ui, KEY_SELECT);          /* Jog -> Prepare */
+    press(&g_ui, KEY_BACK);            /* ENTER on Prepare -> PREPARE (cursor Spindle) */
+    press(&g_ui, KEY_SELECT);          /* Spindle -> Probe */
+    press(&g_ui, KEY_SELECT);          /* Probe -> Home */
+    g_text_dump[0] = '\0';
+    ui_draw(&g_ui);
+    check(strstr(g_text_dump, "SD Card") != NULL,
+          "PREPARE (homed): Home item shows SD Card");
+    g_nrec = 0;
+    press(&g_ui, KEY_BACK);            /* ENTER on Home/SD Card */
+    check(ui_mode(&g_ui) == UI_MODE_FILE,
+          "PREPARE (homed): SD Card item opens SD browser");
+    check(g_nrec == 0,
+          "PREPARE (homed): SD Card item emits no motion");
+  }
+
+  /* ---- Boot splash shows the firmware version (owner 2026-12-12 QoL) ---- */
+  fresh_ui();                          /* -> STATUS (splash) */
+  g_text_count = 0; g_text_dump[0] = '\0';
+  ui_draw(&g_ui);
+  check(strstr(g_text_dump, "open-genmitsu") != NULL,
+        "boot splash shows the project name");
+  check(strstr(g_text_dump, FW_VERSION) != NULL,
+        "boot splash shows the firmware version");
+
+  /* ---- ALARM overlay redesign (owner 2026-12-12): red content field + a
+     warning icon replacing the old "!! ALARM !!" headline. Verify the field
+     goes red (full-width red rect), the cause + ack text render, and the old
+     repeated-"!" headline is gone. ---- */
+  fresh_ui();
+  press(&g_ui, KEY_SELECT);            /* STATUS -> MENU */
+  memset(&st, 0, sizeof(st));
+  st.alarm = true;
+  st.estop_pressed = true;   /* real e-stop -> the "e-stop / reset" cause line */
+  ui_set_status(&g_ui, &st);
+  ui_push_event(&g_ui, &tev);          /* tick -> alarm edge -> ALARM mode */
+  check(ui_mode(&g_ui) == UI_MODE_ALARM, "alarm overlay: enters ALARM mode");
+  g_rect_count = 0; g_text_count = 0; g_text_dump[0] = '\0';
+  ui_draw(&g_ui);
+  int red_field = 0;
+  for (int i = 0; i < g_rect_count && i < MOCK_RECT_MAX; i++) {
+    if (g_rects[i][4] == UI_COLOR_RED && g_rects[i][0] == 0 &&
+        g_rects[i][2] == (uint16_t)(UI_PANEL_SCREEN_W - 1)) {
+      red_field = 1;
+      break;
+    }
+  }
+  check(red_field, "alarm overlay: red full-width content field");
+  check(strstr(g_text_dump, "e-stop / reset") != NULL,
+        "alarm overlay: cause line present");
+  check(strstr(g_text_dump, "ENTER = ack") != NULL,
+        "alarm overlay: ack hint present");
+  check(strstr(g_text_dump, "!! ALARM !!") == NULL,
+        "alarm overlay: old '!! ALARM !!' headline gone (icon instead)");
+
+  /* ---- Dirty-rect DRO fast path (spec 19 §10b-1, owner bench 2026-12-12) ----
+     During MPG jogging the WPos changes on every poll; the old "full frame on
+     every WPos change" saturated the idle hook (~80-100 ms of SPI2 per frame,
+     spec 19 §10a). The fast path repaints ONLY the changed axis fields. Verify:
+     (a) a WPos-only change in JOG issues exactly one small field-erase rect +
+     one text per changed axis (untouched axes cost zero SPI) — never the body
+     fill, and (b) any non-DRO change (alarm) mismatches the signature and forces
+     a full repaint, so a stale widget can never survive. ---- */
+  fresh_ui();
+  press(&g_ui, KEY_SELECT);            /* STATUS -> MENU */
+  press(&g_ui, KEY_BACK);              /* MENU ENTER on Jog -> JOG */
+  check(ui_mode(&g_ui) == UI_MODE_JOG, "dirty-rect: navigate to JOG");
+  ui_status_t dst;
+  memset(&dst, 0, sizeof(dst));
+  dst.mstate = UI_MSTATE_JOG;
+  ui_set_status(&g_ui, &dst);          /* wpos all 0 */
+  g_rect_count = 0; g_text_count = 0; g_text_dump[0] = '\0';
+  ui_draw(&g_ui);                      /* full frame: arms the dirty-rect baseline */
+  int dr_full_rects = g_rect_count;
+  check(dr_full_rects > 1, "dirty-rect: full JOG frame draws body + widgets");
+
+  /* WPos-only change (X; Y/Z untouched) -> partial: exactly one field-erase rect
+     + one text. This is the MPG-jog hot path. */
+  g_rect_count = 0; g_text_count = 0; g_text_dump[0] = '\0';
+  dst.wpos[UI_AXIS_X] = 12.34f;
+  ui_set_status(&g_ui, &dst);
+  ui_draw(&g_ui);
+  check(g_rect_count == 1, "dirty-rect: WPos-only change repaints exactly 1 rect");
+  check(g_text_count == 1, "dirty-rect: WPos-only change repaints exactly 1 text");
+  check(g_rects[0][0] == 6 && g_rects[0][4] == UI_COLOR_BLACK,
+        "dirty-rect: the rect is the DRO field erase (x=6, black), not the body");
+  check(strstr(g_text_dump, "X") != NULL,
+        "dirty-rect: repainted text is the X DRO field");
+
+  /* Non-DRO change (alarm) -> signature mismatch -> full repaint (body rect is
+     back), NOT a partial. Guards against a stale screen. */
+  g_rect_count = 0; g_text_count = 0;
+  dst.alarm = true;
+  ui_set_status(&g_ui, &dst);
+  ui_draw(&g_ui);
+  check(g_rect_count > 1, "dirty-rect: alarm change forces full repaint");
+
+  /* ---- Non-JOG repaint skip (owner 2026-12-14, report #5 item 4 — MPG on
+     every page). Only the JOG page renders WPos, so on any other page a jog
+     (WPos/mpos moving) changes nothing on screen: the repaint must be SKIPPED
+     — the old full-frame-per-WPos-change blocked the idle hook ~80-100 ms and
+     starved MPG polling. Verify: (a) a WPos-only change on MENU issues ZERO
+     rects/texts, and (b) a rendered-status change (alarm) still forces a full
+     repaint, so the screen can never go stale. ---- */
+  fresh_ui();
+  press(&g_ui, KEY_SELECT);            /* STATUS -> MENU */
+  {
+    ui_status_t nst;
+    memset(&nst, 0, sizeof(nst));
+    ui_set_status(&g_ui, &nst);
+    g_rect_count = 0; g_text_count = 0;
+    ui_draw(&g_ui);                    /* full MENU frame: arms the skip baseline */
+    check(g_rect_count > 0, "nonjog-skip: full MENU frame draws");
+
+    /* WPos-only change on MENU (the MPG-jog case) -> skip: zero SPI. */
+    g_rect_count = 0; g_text_count = 0; g_text_dump[0] = '\0';
+    nst.wpos[UI_AXIS_X] = 5.0f;
+    nst.mpos[UI_AXIS_X] = 5.0f;
+    ui_set_status(&g_ui, &nst);
+    ui_draw(&g_ui);
+    check(g_rect_count == 0 && g_text_count == 0,
+          "nonjog-skip: WPos-only change on MENU repaints nothing");
+
+    /* A rendered-status change (alarm) -> full repaint (never stale). */
+    g_rect_count = 0; g_text_count = 0;
+    nst.alarm = true;
+    ui_set_status(&g_ui, &nst);
+    ui_draw(&g_ui);
+    check(g_rect_count > 0, "nonjog-skip: alarm change forces full repaint");
+  }
+
+  /* ---- PREPARE Probe cycle — direction contract (owner bench 2026-12-13,
+     finding 3; sign model source-verified in limits.c + bench-corrected:
+     "probe moves the Z axis the wrong way" rejected the Z+ flip).
+     This machine: grbl Z POSITIVE = UP (standard convention; spec 11 Q2
+     "Z-=down"). $23 Z-bit clear homes Z positive = up (bench-confirmed
+     correct). So the probe DOWN line is G21 G91 G38.2 Z-50 and the 1 mm
+     back-off UP is G91 Z1.00. Both signs pinned here.
+     Defaults: Probe Ht 1.0, probe feed 50, jog feed 1000 mm/min. ---- */
+  fresh_ui();
+  press(&g_ui, KEY_SELECT);            /* STATUS -> MENU (cursor Jog) */
+  press(&g_ui, KEY_SELECT);            /* Jog -> Prepare */
+  press(&g_ui, KEY_BACK);              /* ENTER -> PREPARE (cursor Spindle) */
+  press(&g_ui, KEY_SELECT);            /* Spindle -> Probe */
+  press(&g_ui, KEY_BACK);              /* ENTER on Probe */
+  check(g_nrec == 2 &&
+        g_recs[0].kind == UI_ACTION_GCODE &&
+        strcmp(g_recs[0].gcode, "G21 G91 G38.2 Z-50 F50") == 0 &&
+        g_recs[1].kind == UI_ACTION_GCODE &&
+        strcmp(g_recs[1].gcode, "G91 G1 Z1.00 F1000") == 0,
+        "PREPARE Probe: stock-parity G21 G91 G38.2 Z-50 (down) then G91 Z1.00 (up back-off)");
+
+  /* Probe Ht is a MATH offset only (owner 2026-12-14) — it does NOT limit or
+     gate the probe. Drop Probe Ht 1 -> 0 via the settings page (integer step,
+     min-clamped), then re-run Probe: it must STILL emit the fixed stock-parity
+     descent (the old <0.5 mm refusal guard is gone). Navigation: PREPARE
+     Probe(1) -> Back(7) -> MENU -> Set(2) -> SETTINGS -> Probe Ht(3) -> X- ->
+     Back(5) -> MENU -> Prepare(1) -> PREPARE -> Probe. */
+  press(&g_ui, KEY_SELECT); press(&g_ui, KEY_SELECT);
+  press(&g_ui, KEY_SELECT); press(&g_ui, KEY_SELECT);
+  press(&g_ui, KEY_SELECT); press(&g_ui, KEY_SELECT);  /* Probe(1) -> Back(7) */
+  press(&g_ui, KEY_BACK);              /* ENTER on Back -> MENU (cursor Prep) */
+  press(&g_ui, KEY_SELECT);            /* Prep(1) -> Set(2) */
+  press(&g_ui, KEY_BACK);              /* ENTER on Set -> SETTINGS (cursor 0) */
+  press(&g_ui, KEY_SELECT); press(&g_ui, KEY_SELECT);
+  press(&g_ui, KEY_SELECT);            /* Jog Feed(0) -> Probe Ht(3) */
+  press(&g_ui, KEY_X_MINUS);           /* Probe Ht 1 -> 0 (< 0.5 refusal zone) */
+  press(&g_ui, KEY_SELECT); press(&g_ui, KEY_SELECT);  /* Probe Ht(3) -> Back(5) */
+  press(&g_ui, KEY_BACK);              /* ENTER on Back -> MENU (cursor Set) */
+  press(&g_ui, KEY_SELECT); press(&g_ui, KEY_SELECT);
+  press(&g_ui, KEY_SELECT);            /* Set(2) -> Context(3) -> Jog(0) -> Prep(1) */
+  press(&g_ui, KEY_BACK);              /* ENTER -> PREPARE (cursor Spindle) */
+  press(&g_ui, KEY_SELECT);            /* Spindle -> Probe */
+  g_nrec = 0;
+  press(&g_ui, KEY_BACK);              /* ENTER on Probe with Ht = 0 */
+  check(g_nrec == 2 &&
+        g_recs[0].kind == UI_ACTION_GCODE &&
+        strcmp(g_recs[0].gcode, "G21 G91 G38.2 Z-50 F50") == 0,
+        "PREPARE Probe emits the fixed stock descent even with Probe Ht = 0");
+
+  /* ---- PREPARE Probe SPINDLE LOCKOUT (owner bench 2026-12-13, finding 4):
+     with the spindle ON, PREPARE->Probe must emit NOTHING — no probe motion
+     with a spinning cutter. Toggle the spindle on via the PREPARE Spindle
+     item (cursor 0 on page entry), then activate Probe. ---- */
+  fresh_ui();
+  press(&g_ui, KEY_SELECT);            /* STATUS -> MENU */
+  press(&g_ui, KEY_SELECT);            /* Jog -> Prepare */
+  press(&g_ui, KEY_BACK);              /* ENTER -> PREPARE (cursor Spindle) */
+  press(&g_ui, KEY_BACK);              /* ENTER on Spindle -> spindle ON */
+  check(g_nrec == 1 && g_recs[0].kind == UI_ACTION_SPINDLE &&
+        g_recs[0].spindle_on == true,
+        "PREPARE Spindle toggles the spindle ON");
+  press(&g_ui, KEY_SELECT);            /* Spindle -> Probe */
+  g_nrec = 0;
+  press(&g_ui, KEY_BACK);              /* ENTER on Probe -> LOCKED OUT */
+  check(g_nrec == 0,
+        "PREPARE Probe with spindle ON emits nothing (safety lockout)");
 
   printf("-- %d/%d checks passed --\n", g_checks - g_fail, g_checks);
   return g_fail ? 1 : 0;

@@ -32,7 +32,7 @@ pull-up (side-effect ODR=1), `0x28` = input pull-down (ODR=0).
 | PA2/PA3/PA4 | output PP | **step X/Y/Z** (stepper ISR drives via GPIOA ODR RMW, mask 0x1C) | `FUN_0801350A` mask 0x001c; ISR `FUN_0801305C` ODR writes | high |
 | PA5/PA6/PA7 | output PP | **dir X/Y/Z** (stepper ISR ODR RMW, mask 0xE0; `$3` invert via XOR 0x200000AA) | `FUN_080133F0`/`FUN_080133A0`; ISR ODR writes | high |
 | **PA15** | output PP | **stepper/driver ENABLE** — driven at motion start `FUN_08012F68`: level = `$4` ("stepenable invert", flag bit 2). JTDI pin → needs SWJ release. Board routing **owner-confirmed 2026-12-08**: PA15 = stepper-opto enable rail, no motion without it (superseded "second Y" trace was a misread); firmware intent = enable | `FUN_08012F68` BSRR/BCR 0x8000; rodata name @0x080114E0 | high (fw intent) |
-| **PA0/PA1** | input (EXTI) | **MPG pendant quadrature** — PA1 = EXTI1 both edges IRQ7, handler `FUN_0800B91C` reads PA0+PA1 → state bytes 0x20000070/71 + signed counter 0x20000030 → consumed by `FUN_080121D6` as `$J=G91` jog delta | EXTI init + handler decode (Q23) | high |
+| **PA0/PA1** | input (EXTI) | **MPG pendant quadrature** — PA1 = EXTI1 both edges IRQ7, handler `FUN_0800B91C` reads PA0+PA1 → state bytes 0x20000070/71 + signed counter 0x20000030 → consumed by `FUN_080121D6` as `$J=G91` jog delta. Pendant = passive DB-15 (owner 2026-12-12): encoder A/B/GND/VCC + two contact dials; stock-proven (true quadrature) | EXTI init + handler decode (Q23) + owner pendant teardown | high |
 | PB1 | output PP | aux output candidate (buzzer/relay?) | `FUN_08015544` mask 0x0002 | low |
 | PB3 | input pull-up | **probe** (see §3; `$6` invert) — edge-detect `FUN_0800D204` | `FUN_0800D1D8` mask 0x0008 | high |
 | PB4/PB5 | input | **panel keys** (scanned in `FUN_080121D6`, masks 0x10/0x20) | @13546/13568 | med |
@@ -123,7 +123,7 @@ see the dir line flip.
 | Wifi header / UART2 peer | PB10/PB11 (USART3 9600) | resolved |
 | SD (SPI2) | PB12–PB15 | resolved |
 | Offline panel bus (HC245) | **re-identify in v2** — earlier "PA6/PA7 = HC245 OE/A1" was a misread (they are Y-dir/Z-dir) | open (v2 panel work) |
-| **MPG pendant** | **SUPPORTED by stock firmware — owner-verified 2026-12-07.** Mechanism probably *polled* (candidate: TIM4 tick / position-band logic, `05` §2). Pin map TBD | parity scope; open input (ledger A20) |
+| **MPG pendant** | **SUPPORTED + interrupt-driven** (owner-verified 2026-12-07; Q23: PA0/PA1 quadrature, EXTI1/PA1 both-edges → `FUN_0800B91C` → counter 0x20000030 → `$J=G91` — supersedes the old "probably polled" guess). Pendant (owner 2026-12-12): **passive DB-15** (earlier "DB9" photo note wrong) — quadrature encoder A/B/GND/VCC + two rotary selector dials making ~11 contacts (4+11 = 15 pins); no battery/MCU; stock-proven. Dial lines: candidates = the six unmapped digital masks of `FUN_080121D6` (PC13/14/15 + PB4/PB5/PA12, Q24) Dial lines **RESOLVED (owner bench spike, 2026-12-12): all six unmapped masks are the pendant's lines — one-hot, ACTIVE-LOW: PC13/14/15 = X/Y/Z axis, PB4/PA12/PB5 = ×1/×10/×100 step** (the 2-bit model is superseded; PB0 ladder = panel keys only, H2 dead). Driver landed: `features/mpg` (pure decode) + `hal/gd32f103/mpg_gd32` (EXTI1 + sampling; board facts in `board_config.h`) | parity scope (M3); **input side resolved + driver landed 2026-12-12** — jog emission next (ledger A20 closed for inputs) |
 | PA3 | **Y step** — the old "eliminated / board-NC" was a misread of the stepper-driver opto AND-gate logic; owner re-read from the correct resistor (2026-12-07) | resolved |
 
 **Step/dir map (owner 48-pin stepper-side trace, 2026-12-07 — authoritative; `board_config.h`
@@ -133,6 +133,63 @@ PA2/PA3/PA4 align with the binary's stepper GPIO init mask `0x001C` (PA2+PA3+PA4
 independent corroboration. Polarity/swap knobs + Z-dir inversion (A14) remain pending
 motion-verify (T2). The TIM2 ISR pin-table (`DAT_08013384/88`) contents stay a binary-side
 open item; the physical map above is what the rebuild uses.
+
+## 4d. Unassigned-GPIO census (2026-12-12 — MPG dial-line hypothesis)
+
+Full LQFP48 GPIO census against `board_config.h` + resolutions (A13 panel/SD bus,
+Q23 MPG, A2/A21 traces). **Exactly six GPIOs are unassigned — and they are exactly the
+six "mystery" digital masks the stock jog scanner `FUN_080121D6` reads (Q24):**
+
+| Pin | LQFP48 | Stock scanner mask (spec 04 §2) | Notes |
+|---|---|---|---|
+| PC13 | 2 | `0x2000` (axis → 'X') | |
+| PC14 | 3 | `0x4000` (axis → 'Y') | OSC32_IN — 32k crystal footprint (if any) unpopulated; HSE 8 MHz is the clock in use |
+| PC15 | 4 | `0x8000` (axis → 'Z') | OSC32_OUT — same |
+| PA12 | 33 | `0x1000` (feed) | §1 note: possible USB D+ pad wiring ("PA11/PA12 repurposed as USB D-/D+", TBD exact) — a trace to the USB pads is the USB option, not necessarily the pendant |
+| PB4 | 40 | `0x10` (feed) | NJTRST — the old E-stop misread sat here ("held HIGH" in JTAG mode). Reading it requires SWJ release (our fw does it, bench-verified A10) |
+| PB5 | 41 | `0x20` (feed) | |
+
+Everything else is assigned: PA0/PA1 MPG quadrature (Q23) · PA2/3/4 steps + PA5/6/7 dirs
+(motion-proven T1) · PA8 PWM · PA9/PA10 USART1 (CH340) · PA11 air relay (bench-verified) ·
+PA15 step enable (owner-traced) · PB0 key ladder (ADC IN8) · PB1 SD CS · PB2 E-stop +
+PB6/7/8 limits + PB3 probe (all bench-verified) · PB9 LCD DC + PB12 LCD CS + PB13/14/15
+SPI2 (owner HC245 trace, A13) · PB10/PB11 USART3 (fw-assigned; header NOT populated —
+vestigial, traces may dead-end) · PA13 speaker (gated transistor, SWD-safe, fw-unused) ·
+PA14 SWCLK (debug). PD0/PD1 = HSE crystal; BOOT0/NRST/power as expected.
+
+**Convergence:** the unassigned set == the mystery-mask set. If the pendant's dial
+contacts run to dedicated MCU pins (owner trace, 2026-12-12), they can only land on
+these six — every other GPIO carries a bench- or trace-verified function. This is
+independent electrical evidence for H1 (digital one-hot) over H2 (shared PB0 ladder);
+the `make mpgtest` spike + dirty-agent Q24/Q29 close it out. **CLOSED 2026-12-12: the spike confirmed H1 — all six are pendant lines; see the resolved map below.**
+
+**RESOLVED (owner bench spike, 2026-12-12):** all six candidates ARE the
+pendant's dial lines — **one-hot, ACTIVE-LOW** (a selected line is pulled to
+GND; rest = pull-up HIGH). The earlier 2-bit model (00=X/10=Y/01=Z) is
+superseded — the live mapping is:
+
+| Line | Function | Line | Function |
+|---|---|---|---|
+| PC13 | axis X (active-low) | PB4 | step ×1 (active-low) |
+| PC14 | axis Y (active-low) | PA12 | step ×10 (active-low) |
+| PC15 | axis Z (active-low) | PB5 | step ×100 (active-low) |
+
+No line low = nothing selected (safe: no jog). A/B increment with the wheel
+(quadrature re-confirmed live). Driver landed 2026-12-12: `features/mpg`
+(pure 1×/4× decode, pin-free) + `hal/gd32f103/mpg_gd32` (EXTI1 on PA1/B,
+stock-parity 1× decode, cumulative wrap-safe counter + selection sampling);
+board facts live in `board_config.h` only (HAL strategy, owner 2026-12-12: a
+different GD32 board may wire the pendant totally differently — the EXTI
+source is derived from `BOARD_MPG_B_PORT`, polarity is `BOARD_MPG_ACTIVE_LOW`).
+Step-dial VALUES (×1/×10/×100 vs 0.1/1/10) pending owner confirmation; jog
+emission = the next increment (three-layer alarm gating).
+
+**Bench-confirmed (owner, 2026-12-12):** all step/axis controls work as
+expected; the pendant's 4th-axis position (outside X/Y/Z) decodes to
+axis='-' (the safe NONE path) — live-confirmed. Sign: CW must increment the
+raw count positive; `BOARD_MPG_DIR_INVERT=1` (board_config knob, applied at
+the ISR accumulation) flips the core convention at the glue — direction is a
+board fact (HAL strategy).
 
 ## 4. Confirmed by decompilation (2025-12-05)
 

@@ -42,6 +42,31 @@ typedef struct {
 
 static ui_panel_state_t g_panel;
 
+/* ---- Dirty-rect DRO fast-path state (spec 19 §10b-1, owner bench 2026-12-12)
+   A full JOG redraw costs ~80-100 ms of polled SPI2 (body fill ~65 ms + every
+   widget + the status bar; spec 19 §10a). During MPG jogging the DRO is the
+   ONLY thing that moves, so repainting just the changed axis-field rects (~1-3 ms
+   each) instead of the full frame is what keeps the jog path responsive — the
+   old "full frame on every WPos change" saturated the idle hook. The partial
+   path runs ONLY while every other element the JOG screen + status bar render is
+   unchanged; p_jog_signature() packs exactly those inputs and any mismatch (or a
+   stale baseline) forces a full repaint — never a stale screen. ---- */
+static bool     p_jog_base_valid;              /* a full JOG frame is on-screen */
+static uint32_t p_jog_sig;                     /* its packed non-DRO inputs     */
+static char     p_jog_wpos[UI_AXIS_COUNT][16]; /* its DRO strings               */
+
+/* Non-JOG repaint-skip baseline (owner 2026-12-14 — MPG on every page). Only
+   the JOG page renders WPos, so on every other page a jog (WPos/mpos moving)
+   changes nothing on screen. After a full frame we snapshot the mode + the
+   status inputs those pages render (p_nonjog_sig); if a later draw finds them
+   unchanged, the screen is already correct and the ~80-100 ms full repaint is
+   skipped — that repaint used to block the idle hook and starve MPG polling.
+   g_panel is NOT in the signature: it only changes in key handlers, and
+   p_on_event invalidates this baseline on every key. */
+static bool      p_other_base_valid;   /* a full non-JOG frame is on-screen     */
+static ui_mode_t p_other_mode;         /* the mode that frame was drawn in      */
+static uint32_t  p_other_sig;          /* its packed render inputs (non-WPos)   */
+
 /* Scratch for GCODE actions. The action seam documents that ui_action_t.gcode
    is only valid during the callback; the HAL adapter consumes it synchronously
    (copies if it must persist). Single-panel firmware => one scratch is fine. */
@@ -60,6 +85,12 @@ static char g_gcode[48];
    sub-screens (JOG/PREPARE/SETTINGS) keep their own Back -> MENU. */
 typedef enum {
   P_MENU_JOG = 0, P_MENU_PREPARE, P_MENU_SETTINGS,
+  /* Dynamic 4th tile (owner 2026-12-13): shows the machine's most likely next
+     action — Unlock (locked) / Home (not homed) / Start (homed + SD). Replaces
+     the old fixed "Home" + the conditional "Unlock" recovery item, so the hub
+     is always a clean 2x2 grid and the most probable action is always on
+     screen. See p_menu_context(). */
+  P_MENU_CONTEXT,
 #if UI_ENABLE_ATC
   P_MENU_TOOLS,
 #endif
@@ -70,7 +101,7 @@ typedef enum {
    advance, so these fit with room to spare. Row-major placement matches the
    enum order. */
 static const char *const k_menu_grid_labels[P_MENU_COUNT] = {
-  "Jog", "Prep", "Set",
+  "Jog", "Prep", "Set", "",   /* "" = the dynamic context tile (p_ctx_label) */
 #if UI_ENABLE_ATC
   "Tool",
 #endif
@@ -104,6 +135,16 @@ static const char *const k_prepare_labels[P_PREP_COUNT] = {
   "Spindle", "Probe", "Home", "Zero>XY", "Zero>XYZ",
   "Start Project", "Reset", "Back",
 };
+
+/* PREPARE probe descent travel — STOCK PARITY (spec 18 §3.2): the stock
+   firmware's PREPARE-menu probe line is "G21 G91 G38.2 Z-50 F<feed>" — a
+   FIXED relative descent, NOT the Probe Ht setting. (Owner 2026-12-14: the
+   earlier "Probe Ht = travel cap" was an undocumented inference, not stock
+   behavior, and it caused a false EXEC_ALARM_PROBE_FAIL_CONTACT when the pad
+   sat 30+ mm down.) Probe Ht is a post-probe MATH offset only (ui_types.h) —
+   it does not limit motion. This fixed travel is also the only backstop if
+   the probe never triggers (stock behavior). */
+#define P_PROBE_TRAVEL_MM 50.0f
 
 /* ---- SETTINGS fields (owner note 4 + manual p.30). The trailing "Back" entry
    is settings_cursor == UI_SETTING_COUNT. ---- */
@@ -253,28 +294,33 @@ static const char *p_page_label(ui_mode_t mode)
   }
 }
 
-/* Red exclamation triangle (12x12, rect-composed — the render seam is
-   rect+text only): a filled triangle in 2-row bands with the "!" punched in
-   black afterwards. The status bar's alarm-state warning (owner 2026-12-12). */
-static void p_draw_alarm_icon(ui_t *ui, int x, int y)
+/* Warning triangle (exclamation mark), rect-composed — the render seam is
+   rect+text only. Base shape is the proven 12x12 band table (owner
+   2026-12-12, status bar) scaled by integer `s`: `tri` fills the triangle and
+   `bang` punches the "!" (bar + dot) so the field shows through — the classic
+   warning-sign look. (x,y) is the bounding-box top-left; the icon spans
+   12*s x 12*s. ui_draw_rect takes CORNERS (x0,y0,x1,y1) — bench 2026-12-12:
+   an early draft passed (dx,dy,w,h), so every rect came out degenerate (x1<x0)
+   and the icon never appeared. */
+static void p_warn_icon(ui_t *ui, int x, int y, int s,
+                        uint16_t tri, uint16_t bang)
 {
-  static const struct { uint8_t dx, dy, w, h; } tri[6] = {
+  static const struct { uint8_t dx, dy, w, h; } band[6] = {
     { 5,  0,  2, 2 }, { 4,  2,  4, 2 }, { 3,  4,  6, 2 },
     { 2,  6,  8, 2 }, { 1,  8, 10, 2 }, { 0, 10, 12, 2 },
   };
-  for (unsigned i = 0; i < sizeof(tri) / sizeof(tri[0]); i++) {
-    /* ui_draw_rect takes CORNERS (x0,y0,x1,y1) — bench 2026-12-12: the first
-       draft passed (dx,dy,w,h), so every rect came out degenerate (x1<x0)
-       and the icon never appeared. */
-    ui_draw_rect(ui, (uint16_t)(x + tri[i].dx),
-                 (uint16_t)(y + tri[i].dy),
-                 (uint16_t)(x + tri[i].dx + tri[i].w - 1),
-                 (uint16_t)(y + tri[i].dy + tri[i].h - 1), UI_COLOR_RED);
+  for (unsigned i = 0; i < sizeof(band) / sizeof(band[0]); i++) {
+    ui_draw_rect(ui, (uint16_t)(x + band[i].dx * s),
+                 (uint16_t)(y + band[i].dy * s),
+                 (uint16_t)(x + (band[i].dx + band[i].w) * s - 1),
+                 (uint16_t)(y + (band[i].dy + band[i].h) * s - 1), tri);
   }
-  ui_draw_rect(ui, (uint16_t)(x + 5), (uint16_t)(y + 3),
-               (uint16_t)(x + 6), (uint16_t)(y + 7), UI_COLOR_BLACK); /* bar */
-  ui_draw_rect(ui, (uint16_t)(x + 5), (uint16_t)(y + 9),
-               (uint16_t)(x + 6), (uint16_t)(y + 10), UI_COLOR_BLACK); /* dot */
+  ui_draw_rect(ui, (uint16_t)(x + 5 * s), (uint16_t)(y + 3 * s),
+               (uint16_t)(x + 7 * s - 1), (uint16_t)(y + 8 * s - 1),
+               bang);                                       /* "!" bar  */
+  ui_draw_rect(ui, (uint16_t)(x + 5 * s), (uint16_t)(y + 9 * s),
+               (uint16_t)(x + 7 * s - 1), (uint16_t)(y + 11 * s - 1),
+               bang);                                       /* "!" dot  */
 }
 
 static void p_draw_statusbar(ui_t *ui)
@@ -296,7 +342,7 @@ static void p_draw_statusbar(ui_t *ui)
      not clearing the alarm, and the bar must keep warning while the fault is
      live. x=54 clears the page label (ends by 49). */
   if (ui->status.alarm) {
-    p_draw_alarm_icon(ui, 54, 2);
+    p_warn_icon(ui, 54, 2, 1, UI_COLOR_RED, UI_COLOR_BLACK);
   }
   if (ui->status.sd_inserted) {
     ui_draw_text(ui, 100, 4, "SD");
@@ -324,6 +370,53 @@ static void status_draw(ui_t *ui)
      boot-only now). "open-genmitsu" = 13 glyphs -> 13*6-1 = 77 px wide;
      centered in the 128-px width (x = (128-77)/2 = 25). */
   ui_draw_text(ui, 25, 76, "open-genmitsu");
+  /* Firmware version under the title (owner 2026-12-12 QoL). Centred with the
+     same 6 px/char advance the title uses: width = len*6-1, x = (128-w)/2, so
+     it stays centred for any FW_VERSION length. */
+  {
+    uint16_t vw = (uint16_t)(strlen(FW_VERSION) * 6u - 1u);
+    ui_draw_text(ui, (int16_t)((UI_PANEL_SCREEN_W - vw) / 2), 90, FW_VERSION);
+  }
+}
+
+/* ---- the dynamic 4th hub tile (owner 2026-12-13; homed->Start 2026-12-14) --
+   The most likely next action is always on screen. Priority:
+     locked (status.alarm)  -> Unlock ($X recovery)
+     not homed              -> Home   ($H homing cycle)
+     homed                  -> Start  (SD browser / run, P3)
+   Owner bench 2026-12-14 (report #5 item 3): after homing the tile must offer
+   the SD job-start action, not sit on "Home". SD *detection* is a P3 seam
+   (sd_inserted is always false in v1), so the tile shows Start whenever homed;
+   the SD icon on the tile carries the "from card" meaning. Wiring real card
+   detect (show Start only with a card present) is a P3 follow-up. The glue
+   tracks status.homed (best-effort). */
+typedef enum { P_CTX_UNLOCK = 0, P_CTX_HOME, P_CTX_START } p_ctx_action_t;
+
+static p_ctx_action_t p_menu_context(const ui_t *ui)
+{
+  if (ui->status.alarm)  return P_CTX_UNLOCK;
+  if (!ui->status.homed) return P_CTX_HOME;
+  return P_CTX_START;
+}
+
+static const char *p_ctx_label(p_ctx_action_t ctx)
+{
+  switch (ctx) {
+    case P_CTX_UNLOCK: return "Unlock";
+    case P_CTX_START:  return "Start";   /* the 64-px cell fits 10 glyphs; the
+                                            SD icon carries the "card" meaning */
+    case P_CTX_HOME:
+    default:           return "Home";
+  }
+}
+
+/* The hub is now a fixed-size grid: the dynamic context tile (index 3) keeps
+   the visible-item count constant, so there is no conditional item to clamp
+   the cursor against any more. */
+static uint8_t p_menu_visible_count(const ui_t *ui)
+{
+  (void)ui;
+  return (uint8_t)P_MENU_COUNT;
 }
 
 /* ================= MENU hub: SELECT advances, BACK/ENTER activates ========= */
@@ -345,6 +438,33 @@ static void menu_activate(ui_t *ui)
       g_panel.settings_cursor = 0;
       ui->dirty            = true;
       break;
+    case P_MENU_CONTEXT: {
+      /* The dynamic 4th tile (owner 2026-12-13): dispatch on the context
+         action. UNLOCK ($X) and HOME ($H) are emitted through ui_emit_action —
+         both are deliberately NOT alarm-gated (they ARE the recovery paths;
+         ui.c's gate drops only JOG/SPINDLE/GCODE). The glue still drops HOME
+         while the physical E-stop pin is held (no motion against a depressed
+         E-stop — owner invariant). START opens the SD browser (P3). */
+      const p_ctx_action_t ctx = p_menu_context(ui);
+      ui_action_t a;
+      memset(&a, 0, sizeof(a));
+      switch (ctx) {
+        case P_CTX_UNLOCK:
+          a.kind = UI_ACTION_UNLOCK;
+          ui_emit_action(ui, &a);
+          break;
+        case P_CTX_START:
+          ui->mode  = UI_MODE_FILE;   /* SD browser (P3 stub) */
+          ui->dirty = true;
+          break;
+        case P_CTX_HOME:
+        default:
+          a.kind = UI_ACTION_HOME;
+          ui_emit_action(ui, &a);
+          break;
+      }
+      break;   /* stay on MENU (UNLOCK/HOME) or navigate (START) */
+    }
 #if UI_ENABLE_ATC
     case P_MENU_TOOLS:
       ui->mode  = UI_MODE_TOOLS;
@@ -358,9 +478,10 @@ static void menu_activate(ui_t *ui)
 
 static void menu_on_event(ui_t *ui, const ui_event_t *ev)
 {
+  const uint8_t vis = p_menu_visible_count(ui);   /* Unlock hidden when unlocked */
   switch (ev->key) {
     case P_KEY_SELECT:
-      g_panel.menu_cursor = (uint8_t)((g_panel.menu_cursor + 1) % P_MENU_COUNT);
+      g_panel.menu_cursor = (uint8_t)((g_panel.menu_cursor + 1) % vis);
       ui->dirty = true;
       break;
     case P_KEY_ENTER:
@@ -395,6 +516,18 @@ static void p_icon_prepare(ui_t *ui, uint16_t ix, uint16_t iy, uint16_t c)
   ui_draw_rect(ui, ix + 4, iy + 15, ix + 14, iy + 16, c);
 }
 
+/* House = home/homing (owner 2026-12-12). Blocky roof (3 widening tiers) +
+   body + a black door cutout — reads as "home" at a glance, same idiom as the
+   other hub icons. */
+static void p_icon_home(ui_t *ui, uint16_t ix, uint16_t iy, uint16_t c)
+{
+  ui_draw_rect(ui, ix + 11, iy + 3,  ix + 12, iy + 4,  c);   /* roof apex   */
+  ui_draw_rect(ui, ix + 9,  iy + 5,  ix + 14, iy + 6,  c);   /* roof mid    */
+  ui_draw_rect(ui, ix + 7,  iy + 7,  ix + 16, iy + 8,  c);   /* roof base   */
+  ui_draw_rect(ui, ix + 8,  iy + 10, ix + 15, iy + 20, c);   /* body        */
+  ui_draw_rect(ui, ix + 10, iy + 15, ix + 12, iy + 20, UI_COLOR_BLACK); /* door */
+}
+
 static void p_icon_settings(ui_t *ui, uint16_t ix, uint16_t iy, uint16_t c)
 {
   ui_draw_rect(ui, ix + 5,  iy + 4,  ix + 6,  iy + 19, c);   /* tracks  */
@@ -413,20 +546,51 @@ static void p_icon_tools(ui_t *ui, uint16_t ix, uint16_t iy, uint16_t c)
 }
 #endif
 
+/* Open padlock = recovery/unlock (owner 2026-12-12). Drawn in yellow so it
+   reads as "attention / recovery" against the cyan hub icons; only shown while
+   the machine is locked. Body + a shackle whose right leg is lifted clear of
+   the body (the "open" tell). */
+static void p_icon_unlock(ui_t *ui, uint16_t ix, uint16_t iy, uint16_t c)
+{
+  ui_draw_rect(ui, ix + 6,  iy + 12, ix + 18, iy + 20, c);  /* body        */
+  ui_draw_rect(ui, ix + 7,  iy + 5,  ix + 8,  iy + 13, c);  /* shackle L   */
+  ui_draw_rect(ui, ix + 7,  iy + 4,  ix + 14, iy + 5,  c);  /* shackle top */
+  ui_draw_rect(ui, ix + 13, iy + 3,  ix + 14, iy + 8,  c);  /* shackle R (open: lifted) */
+}
+
+/* SD card = the Start-Project context tile's icon (owner 2026-12-13). Portrait
+   card body, clipped top-right corner (the orientation key), + contact
+   stripes — same fill_rect idiom as the other hub icons. */
+static void p_icon_sd(ui_t *ui, uint16_t ix, uint16_t iy, uint16_t c)
+{
+  ui_draw_rect(ui, ix + 5,  iy + 3, ix + 18, iy + 20, c);             /* body         */
+  ui_draw_rect(ui, ix + 16, iy + 3, ix + 18, iy + 6, UI_COLOR_BLACK); /* corner clip  */
+  ui_draw_rect(ui, ix + 8,  iy + 5, ix + 9,  iy + 10, UI_COLOR_BLACK);/* contact 1    */
+  ui_draw_rect(ui, ix + 11, iy + 5, ix + 12, iy + 10, UI_COLOR_BLACK);/* contact 2    */
+  ui_draw_rect(ui, ix + 14, iy + 7, ix + 15, iy + 10, UI_COLOR_BLACK);/* contact 3    */
+}
+
 static void menu_draw(ui_t *ui)
 {
   ui_draw_rect(ui, 0, UI_PANEL_STATUSBAR_H, UI_PANEL_SCREEN_W - 1,
                UI_PANEL_SCREEN_H - 1, UI_COLOR_BLACK);
 
+  /* Fixed-size grid: the dynamic context tile (index 3) keeps the visible-item
+     count constant, so the cursor is always in range (clamp = defensive). */
+  const uint8_t vis = p_menu_visible_count(ui);
+  if (g_panel.menu_cursor >= vis) {
+    g_panel.menu_cursor = (uint8_t)(vis - 1);
+  }
+
   const int16_t content_w = (int16_t)UI_PANEL_SCREEN_W;
   const int16_t content_h = (int16_t)(UI_PANEL_SCREEN_H - UI_PANEL_STATUSBAR_H);
-  const int16_t rows      = (int16_t)((P_MENU_COUNT + P_GRID_COLS - 1) / P_GRID_COLS);
+  const int16_t rows      = (int16_t)((vis + P_GRID_COLS - 1) / P_GRID_COLS);
   const int16_t cell_w    = (int16_t)(content_w / P_GRID_COLS);
   const int16_t cell_h    = (int16_t)(content_h / rows);
   const int16_t y0        = (int16_t)(UI_PANEL_STATUSBAR_H +
                                 (content_h - rows * cell_h) / 2);
 
-  for (uint8_t i = 0; i < P_MENU_COUNT; i++) {
+  for (uint8_t i = 0; i < vis; i++) {
     const int16_t col = (int16_t)(i % P_GRID_COLS);
     const int16_t row = (int16_t)(i / P_GRID_COLS);
     const int16_t cx  = (int16_t)(col * cell_w);
@@ -452,6 +616,17 @@ static void menu_draw(ui_t *ui)
       case P_MENU_SETTINGS:
         p_icon_settings(ui, (uint16_t)ix, (uint16_t)iy, UI_COLOR_CYAN);
         break;
+      case P_MENU_CONTEXT: {
+        const p_ctx_action_t ctx = p_menu_context(ui);
+        if (ctx == P_CTX_UNLOCK) {
+          p_icon_unlock(ui, (uint16_t)ix, (uint16_t)iy, UI_COLOR_YELLOW);
+        } else if (ctx == P_CTX_START) {
+          p_icon_sd(ui, (uint16_t)ix, (uint16_t)iy, UI_COLOR_CYAN);
+        } else {
+          p_icon_home(ui, (uint16_t)ix, (uint16_t)iy, UI_COLOR_CYAN);
+        }
+        break;
+      }
 #if UI_ENABLE_ATC
       case P_MENU_TOOLS:
         p_icon_tools(ui, (uint16_t)ix, (uint16_t)iy, UI_COLOR_CYAN);
@@ -461,7 +636,9 @@ static void menu_draw(ui_t *ui)
         break;
     }
 
-    const char *label = k_menu_grid_labels[i];
+    const char *label = (i == P_MENU_CONTEXT)
+        ? p_ctx_label(p_menu_context(ui))
+        : k_menu_grid_labels[i];
     int16_t n = 0;
     while (label[n] != '\0') { n++; }
     const int16_t tw = (int16_t)(n * 6 - 1);      /* 5x7 font: 6-px advance */
@@ -654,24 +831,82 @@ static void prepare_activate(ui_t *ui)
       jog_spindle_toggle(ui);
       break;
     case P_PREP_PROBE: {
-      /* Placeholder Z-probe move. The full automatic-tool-setting routine
-         (probe down -> set Z -> rise) is a follow-up; MOTION-SAFETY review
-         required before any hardware use. Integer-only formatting —
+      /* Real Z-probe cycle (owner bench 2026-12-13, finding 3 — replaces the
+         placeholder): G38.2 descends Z at the probe feed until the probe pin
+         (PB3, $6-inverted per vendor settings) triggers — grbl's stepper-ISRs
+         probe monitor stops the motion at contact and records the probe
+         position — then a 1 mm retreat at the jog feed backs the Z off the
+         workpiece: the stock mechanism (owner: "detect the probe PB3 and back
+         off the Z axis from the workpiece by 1mm").
+         DIRECTION CONTRACT (source-verified limits.c:244-250 + owner bench
+         2026-12-13): on this machine grbl Z POSITIVE = UP (the standard G-code
+         convention; spec 11 Q2 "Z-=down"). $23 Z-bit CLEAR homes Z positive =
+         up to the top limit — bench-confirmed correct ("Home is correct for Z
+         movement"). The first probe flip to Z+ was bench-rejected ("probe
+         moves the Z axis the wrong way") and reverted: probe DOWN = Z
+         NEGATIVE (G38.2 Z-<travel>), back-off UP = Z POSITIVE (G91 Z1.00).
+         ($23 bit semantics: bit SET = home NEGATIVE — the local max_travel in
+         limits_go_home is (-HOMING_AXIS_SEARCH_SCALAR 1.5) x the negative $13x
+         setting = positive, so a set-bit approach targets -max_travel.)
+         Probe Ht is a post-probe MATH offset ONLY — it does NOT limit the
+         descent. The stock probe line is a fixed relative travel (spec 18
+         §3.2 "G21 G91 G38.2 Z-50 F<feed>"), so the emission uses
+         P_PROBE_TRAVEL_MM, not Probe Ht. (The earlier build capped travel at
+         Probe Ht — an undocumented inference, not stock behavior — which
+         caused a false probe-fail alarm when the pad sat 30+ mm down.)
+         On probe failure grbl raises
+         EXEC_ALARM_PROBE_FAIL_CONTACT and the STATE_ALARM lockout drops the
+         retreat line — no retreat on a failed probe. The retreat leaves the
+         parser in G91 (incremental); every panel motion word is self-contained
+         ($J=G91 / explicit G91), so no drift. Integer-only formatting —
          newlib-nano drops %f output (see p_fmt_fixed). */
-      char zstr[16], fstr[16];
-      p_fmt_fixed(zstr, sizeof(zstr),
-                  g_panel.settings.probe_tool_height_mm, 1);
-      p_fmt_fixed(fstr, sizeof(fstr),
-                  g_panel.settings.probe_feed_mm_min, 0);
-      snprintf(g_gcode, sizeof(g_gcode), "G38.2 Z-%s F%s", zstr, fstr);
-      ui_action_t a;
-      memset(&a, 0, sizeof(a));
-      a.kind  = UI_ACTION_GCODE;
-      a.gcode = g_gcode;
-      ui_emit_action(ui, &a);
+      /* SPINDLE LOCKOUT (owner bench 2026-12-13, finding 4): never start a
+         probe with the spindle turning — a spinning cutter and a descending
+         probe are a collision waiting to happen. g_panel.spindle_on is the
+         commanded state (v1: the panel is the only spindle command source);
+         the PREPARE page shows it on the Spindle row ("Spindle ON") so the
+         refusal is self-explanatory. */
+      if (g_panel.spindle_on) {
+        break;
+      }
+      {
+        char zstr[16], fstr[16], rstr[16];
+        p_fmt_fixed(zstr, sizeof(zstr), P_PROBE_TRAVEL_MM, 0);
+        p_fmt_fixed(fstr, sizeof(fstr), g_panel.settings.probe_feed_mm_min, 0);
+        p_fmt_fixed(rstr, sizeof(rstr), g_panel.settings.jog_feed_mm_min, 0);
+        ui_action_t a;
+        /* line 1: probe DOWN — stock parity "G21 G91 G38.2 Z-50 F<feed>"
+           (spec 18 §3.2). G91 = relative: descend exactly the fixed travel
+           from the current Z regardless of the active distance mode / work
+           offset (the earlier line omitted G91 — in G90 absolute it would
+           target absolute Z, a latent direction bug). Fixed travel, NOT
+           Probe Ht. */
+        memset(&a, 0, sizeof(a));
+        snprintf(g_gcode, sizeof(g_gcode), "G21 G91 G38.2 Z-%s F%s", zstr, fstr);
+        a.kind  = UI_ACTION_GCODE;
+        a.gcode = g_gcode;
+        ui_emit_action(ui, &a);
+        /* line 2: the 1 mm back-off UP (+Z, off the workpiece). Queued behind
+           line 1 (both emit through the same alarm gate, open now — the probe
+           has not run yet); grbl's STATE_ALARM lockout drops it automatically
+           if the probe failed. */
+        memset(&a, 0, sizeof(a));
+        snprintf(g_gcode, sizeof(g_gcode), "G91 G1 Z1.00 F%s", rstr);
+        a.kind  = UI_ACTION_GCODE;
+        a.gcode = g_gcode;
+        ui_emit_action(ui, &a);
+      }
       break;
     }
     case P_PREP_HOME: {
+      /* Context-aware (mirrors the MENU hub's context tile, report #5 item 3):
+         homed -> "SD Card" opens the SD browser (the job-start path); not homed
+         -> Home runs the $H homing cycle. Owner 2026-12-14. */
+      if (ui->status.homed) {
+        ui->mode  = UI_MODE_FILE;
+        ui->dirty = true;
+        break;
+      }
       snprintf(g_gcode, sizeof(g_gcode), "$H");
       ui_action_t a;
       memset(&a, 0, sizeof(a));
@@ -725,7 +960,18 @@ static void prepare_on_event(ui_t *ui, const ui_event_t *ev)
 
 static void prepare_draw(ui_t *ui)
 {
-  p_draw_list(ui, g_panel.prepare_cursor, k_prepare_labels, P_PREP_COUNT, 15);
+  /* The Spindle item carries its live state ("Spindle ON" / "Spindle --") so
+     the PREPARE->Probe spindle lockout (P_PREP_PROBE) is self-explanatory:
+     if Probe does nothing, the Spindle row shows why. */
+  const char *labels[P_PREP_COUNT];
+  for (uint8_t i = 0; i < P_PREP_COUNT; i++) { labels[i] = k_prepare_labels[i]; }
+  labels[P_PREP_SPINDLE] = g_panel.spindle_on ? "Spindle ON" : "Spindle --";
+  /* The Home item is context-aware (mirrors the MENU hub's context tile,
+     report #5 item 3): not homed -> "Home" ($H); homed -> "SD Card" (opens the
+     SD browser, the job-start path). Owner 2026-12-14: after homing the menu
+     must offer SD card use, not sit on "Home". */
+  labels[P_PREP_HOME] = ui->status.homed ? "SD Card" : "Home";
+  p_draw_list(ui, g_panel.prepare_cursor, labels, P_PREP_COUNT, 15);
 }
 
 /* ================= SETTINGS (owner note 4 + manual p.30) =================
@@ -855,6 +1101,13 @@ static void tools_draw(ui_t *ui)
    - ENTER = ack dismisses the screen and the dismissal HOLDS for the current
      assertion (no re-latch while the state stays up — this is what makes the
      USB-power stuck-pressed case usable with one keypress);
+   - the ack EMITS UNLOCK ($X), not RT reset (owner bench 2026-12-13, finding
+     4): mc_reset provably cannot clear STATE_ALARM — grbl's reset loop
+     preserves sys.state across aborts and protocol_main_loop re-latches. $X
+     is grbl 1.1h's real alarm-lock release (system.c case 'X'). If a physical
+     E-stop is held the UI alarm persists by design (status.alarm ORs the
+     pin): the banner stays until the pin releases, and $X is then a no-op
+     (grbl is not the holder).
    - a fresh assertion after a clear re-arms and re-shows.
    Limits do NOT latch this screen in the bench harness (no motion to stop);
    the status bar's LIM indicator covers them (full-fw latch arrives with grbl). */
@@ -863,10 +1116,8 @@ static void alarm_on_event(ui_t *ui, const ui_event_t *ev)
   if (ev->key == P_KEY_ENTER) {          /* BACK/ENTER = one-key ack */
     ui_action_t a;
     memset(&a, 0, sizeof(a));
-    a.kind     = UI_ACTION_REALTIME;
-    a.realtime = UI_RT_RESET;
-    ui_emit_action(ui, &a);              /* backend alarm-clear (grbl $X later;
-                                            logged-only in the bench harness) */
+    a.kind = UI_ACTION_UNLOCK;           /* $X — see the finding-4 note above */
+    ui_emit_action(ui, &a);
     ui->mode  = UI_MODE_MENU;
     ui->dirty = true;
   }
@@ -874,14 +1125,37 @@ static void alarm_on_event(ui_t *ui, const ui_event_t *ev)
 
 static void alarm_draw(ui_t *ui)
 {
+  /* Red overlay — the fault must be unmistakable at a glance (owner
+     2026-12-12). Only the content field goes red; p_draw redraws the grey
+     status bar (with its own alarm triangle) on top afterwards, so the page
+     label / SD / alarm-bar icon stay readable. */
   ui_draw_rect(ui, 0, UI_PANEL_STATUSBAR_H, UI_PANEL_SCREEN_W - 1,
-               UI_PANEL_SCREEN_H - 1, UI_COLOR_BLACK);
-  ui_draw_text(ui, 30, 44, "!! ALARM !!");
-  /* Cause: limits tripped vs the E-stop/reset latch (status.limit_pins is the
-     only cause detail the status struct carries). */
-  ui_draw_text(ui, 22, 68,
-               ui->status.limit_pins ? "limit trip" : "e-stop / reset");
-  ui_draw_text(ui, 32, 100, "ENTER = ack");
+               UI_PANEL_SCREEN_H - 1, UI_COLOR_RED);
+
+  /* Warning icon in place of the old "!! ALARM !!" (owner 2026-12-12: an icon
+     reads cleaner / more professional than repeated "!"). Black triangle with
+     the "!" cut out in the field red — high contrast on red. */
+  p_warn_icon(ui, (UI_PANEL_SCREEN_W - 36) / 2, UI_PANEL_STATUSBAR_H + 20,
+              3, UI_COLOR_BLACK, UI_COLOR_RED);
+
+  /* Minimal text — white is the render seam's only text colour. Cause (centred
+     per string at the 6 px/char advance; status.limit_pins is the only cause
+     detail the status struct carries), then the ack hint as a footer. */
+  /* Cause — name the ACTUAL fault (owner probe-fault report, 2026-12-14). The
+     old code fell through to a fixed "e-stop / reset" for EVERY non-limit
+     alarm, so a probe failure (grbl STATE_ALARM with the E-stop pin clear)
+     read as a false e-stop. Now the e-stop text appears only when the pin is
+     really engaged; a limit pin set reads "limit trip"; anything else (probe
+     fail, hard-check, ...) reads a neutral "alarm" rather than a guessed
+     e-stop. x = centred for each string at the 6 px/char advance. */
+  if (ui->status.estop_pressed) {
+    ui_draw_text(ui, 22, UI_PANEL_STATUSBAR_H + 72, "e-stop / reset");
+  } else if (ui->status.limit_pins) {
+    ui_draw_text(ui, 34, UI_PANEL_STATUSBAR_H + 72, "limit trip");
+  } else {
+    ui_draw_text(ui, 49, UI_PANEL_STATUSBAR_H + 72, "alarm");
+  }
+  ui_draw_text(ui, 31, UI_PANEL_SCREEN_H - 28, "ENTER = ack");
 }
 
 /* ================= BOOT-splash tick (owner 2026-12-12) ====================
@@ -926,6 +1200,14 @@ static void p_tick(ui_t *ui)
 /* ================= dispatch + board ops ================================= */
 static void p_on_event(ui_t *ui, const ui_event_t *ev)
 {
+  /* Any key can change g_panel (cursors, step, spindle, settings) — the render
+     state the dirty-rect signatures do NOT cover on non-JOG pages. Invalidate
+     the non-JOG repaint-skip baseline so the next draw is a full repaint. The
+     JOG baseline is deliberately untouched: p_jog_signature already covers
+     every JOG render input, and axis-jog keys must keep the cheap DRO fast
+     path. */
+  p_other_base_valid = false;
+
   switch (ui->mode) {
     case UI_MODE_STATUS:   status_on_event(ui, ev);   break;
     case UI_MODE_MENU:     menu_on_event(ui, ev);     break;
@@ -941,8 +1223,86 @@ static void p_on_event(ui_t *ui, const ui_event_t *ev)
   }
 }
 
+/* Every non-DRO input to the JOG frame: step size, spindle state, the DRO action
+   menu (cursor + whether Clear is available), and the status-bar fields (limit
+   pins / alarm / SD). mode is checked separately (must still be JOG). Any change
+   in these forces a full repaint, so the partial path can never leave a stale
+   widget on screen. */
+static uint32_t p_jog_signature(const ui_t *ui)
+{
+  return ((uint32_t)(g_panel.step_idx       & 0xFu)      )
+       | ((uint32_t)(g_panel.spindle_on     & 1u)   <<  4)
+       | ((uint32_t)(g_panel.dro_cursor     & 0xFu) <<  5)
+       | ((uint32_t)(g_panel.zero_active    & 1u)   <<  9)
+       | ((uint32_t)(ui->status.limit_pins  & 0x7u) << 10)
+       | ((uint32_t)(ui->status.alarm       & 1u)   << 13)
+       | ((uint32_t)(ui->status.sd_inserted & 1u)   << 14);
+}
+
+/* Render inputs for the non-JOG repaint skip: the ONLY status fields any
+   non-JOG page draws — the shared status bar (limit_pins / alarm /
+   sd_inserted) + the MENU context tile (homed) + the ALARM overlay cause
+   (estop_pressed). WPos is excluded on purpose (only JOG renders it, via its
+   own fast path); mpos/wco/mstate/feed/spindle/override are rendered by no
+   page at all. g_panel is excluded because it only changes in key handlers
+   (p_on_event invalidates the baseline). Any change in these five fields
+   forces a full repaint — the screen can never go stale. */
+static uint32_t p_nonjog_sig(const ui_t *ui)
+{
+  return ((uint32_t)(ui->status.limit_pins   & 0x7u))
+       | ((uint32_t)(ui->status.alarm        & 1u) << 3)
+       | ((uint32_t)(ui->status.sd_inserted  & 1u) << 4)
+       | ((uint32_t)(ui->status.homed        & 1u) << 5)
+       | ((uint32_t)(ui->status.estop_pressed & 1u) << 6);
+}
+
+/* Repaint one DRO axis field: erase the old digits (black, matching the JOG
+   body — the text seam draws white glyphs with NO bg cell, ui_gd32.c), then draw
+   the new value. Geometry mirrors jog_draw's DRO loop — row `axis` at
+   y = STATUSBAR_H + 10 + 16*axis, "X +12.34" (9 cells) at x=6 — with a margin
+   that stays inside the 16 px row pitch and clear of the step/spindle row, so no
+   stale pixel survives and no neighbouring widget is touched. */
+static void p_jog_draw_field(ui_t *ui, uint8_t axis)
+{
+  int16_t y = (int16_t)(UI_PANEL_STATUSBAR_H + 10 + 16 * axis);
+  char v[16], buf[24];
+  ui_draw_rect(ui, 6, (uint16_t)(y - 1), 62, (uint16_t)(y + 7), UI_COLOR_BLACK);
+  p_fmt_dro(v, sizeof(v), ui->status.wpos[axis]);
+  snprintf(buf, sizeof(buf), "%c %s", (char)('X' + axis), v);
+  ui_draw_text(ui, 6, y, buf);
+}
+
 static void p_draw(ui_t *ui)
 {
+  /* Dirty-rect DRO fast path (spec 19 §10b-1): in JOG, if a full frame is
+     already on-screen and nothing but the DRO changed, repaint only the changed
+     axis fields and return — no body fill, no status bar (both provably
+     unchanged by the signature check). An untouched axis costs zero SPI. */
+  if (ui->mode == UI_MODE_JOG && p_jog_base_valid &&
+      p_jog_signature(ui) == p_jog_sig) {
+    for (uint8_t axis = 0; axis < UI_AXIS_COUNT; axis++) {
+      char v[16];
+      p_fmt_dro(v, sizeof(v), ui->status.wpos[axis]);
+      if (strcmp(v, p_jog_wpos[axis]) != 0) {
+        strcpy(p_jog_wpos[axis], v);
+        p_jog_draw_field(ui, axis);
+      }
+    }
+    return;   /* DRO-only update (or no change): everything else is unchanged */
+  }
+
+  /* Non-JOG repaint skip (owner 2026-12-14 — MPG on every page): only JOG
+     renders WPos. On any other page a jog moves WPos/mpos — nothing this page
+     draws — so when the mode + the rendered status inputs (p_nonjog_sig) are
+     unchanged since the last full frame, the screen is already correct: skip
+     the ~80-100 ms repaint that used to block the idle hook and starve MPG.
+     The baseline is invalidated on every key (p_on_event), so any g_panel
+     change still forces a full repaint — never a stale screen. */
+  if (ui->mode != UI_MODE_JOG && p_other_base_valid &&
+      p_other_mode == ui->mode && p_nonjog_sig(ui) == p_other_sig) {
+    return;
+  }
+
   switch (ui->mode) {
     case UI_MODE_STATUS:   status_draw(ui);   break;
     case UI_MODE_MENU:     menu_draw(ui);     break;
@@ -957,6 +1317,26 @@ static void p_draw(ui_t *ui)
     default: break;
   }
   p_draw_statusbar(ui);       /* persistent bar every frame (owner note 3) */
+
+  /* Re-arm the dirty-rect baseline after a full frame: in JOG, snapshot the
+     signature + DRO strings so the next WPos-only change takes the DRO fast
+     path; on any other page, snapshot the mode + rendered-status signature so
+     the next WPos-only change is skipped entirely. Each branch clears the
+     other baseline, so a fresh page entry always repaints fully. */
+  if (ui->mode == UI_MODE_JOG) {
+    p_jog_base_valid = true;
+    p_jog_sig        = p_jog_signature(ui);
+    for (uint8_t axis = 0; axis < UI_AXIS_COUNT; axis++) {
+      p_fmt_dro(p_jog_wpos[axis], sizeof(p_jog_wpos[axis]),
+                ui->status.wpos[axis]);
+    }
+    p_other_base_valid = false;   /* the non-JOG baseline is not in use on JOG */
+  } else {
+    p_jog_base_valid   = false;
+    p_other_base_valid = true;    /* arm the non-JOG repaint-skip baseline */
+    p_other_mode       = ui->mode;
+    p_other_sig        = p_nonjog_sig(ui);
+  }
 }
 
 static const ui_board_ops_t k_panel_ops = {
@@ -974,11 +1354,19 @@ void ui_panel3018_bind(ui_t *ui)
 void ui_panel3018_reset(void)
 {
   memset(&g_panel, 0, sizeof(g_panel));
+  p_jog_base_valid = false;   /* dirty-rect baseline stale until next full JOG draw */
   g_panel.step_idx   = 1;      /* default 1 mm (k_steps_mm[1]) */
   g_panel.spindle_cw = true;   /* default CW */
   g_panel.settings.jog_feed_mm_min     = 1000.0f;
   g_panel.settings.spindle_rpm         = 1000;
   g_panel.settings.probe_feed_mm_min   = 50.0f;
-  g_panel.settings.probe_tool_height_mm = 0.0f;
+  /* Probe Ht = a post-probe MATH offset ONLY (owner 2026-12-14: measured
+     pad Z + Probe Ht = spoilboard/bed height; Z-Rise Ht is then subtracted
+     for the clamps/fixtures the work is attached to — math not implemented
+     yet). It does NOT limit or gate the probe motion: the PREPARE probe
+     emits a fixed stock-parity descent (P_PROBE_TRAVEL_MM, spec 18 §3.2
+     "G21 G91 G38.2 Z-50 F<feed>"). Default 1 mm matches the stock settings
+     page ("Probe Ht: 1", spec 19 bench notes). */
+  g_panel.settings.probe_tool_height_mm = 1.0f;
   g_panel.settings.z_rise_height_mm    = 5.0f;
 }

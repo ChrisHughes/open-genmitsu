@@ -75,8 +75,11 @@ typedef enum {
   UI_SETTING_JOG_FEED = 0,     /* X/Y/Z jog movement speed (mm/min)  */
   UI_SETTING_SPINDLE_RPM,      /* spindle speed (S)                  */
   UI_SETTING_PROBE_FEED,       /* Z-probe movement speed (mm/min)    */
-  UI_SETTING_PROBE_TOOL_HEIGHT,/* Z-probe trip / tool-set height     */
-  UI_SETTING_Z_RISE_HEIGHT,    /* tool lift height after a cycle     */
+  UI_SETTING_PROBE_TOOL_HEIGHT,/* post-probe math (owner 2026-12-14):
+                                  measured pad Z + this = spoilboard/bed
+                                  height. Math offset only — not a motion limit */
+  UI_SETTING_Z_RISE_HEIGHT,    /* post-probe math: subtracted for the
+                                  clamps/fixtures the work is attached to */
   UI_SETTING_COUNT
 } ui_setting_id_t;
 
@@ -101,6 +104,8 @@ typedef enum {
   UI_ACTION_REALTIME,    /* realtime                       -> feed-hold/reset  */
   UI_ACTION_SETTINGS,    /* setting_id/setting_value       -> store/relay      */
   UI_ACTION_STATUS_REQ,  /* (no payload)                   -> send '?'         */
+  UI_ACTION_UNLOCK,      /* (no payload)  RECOVERY: $X — never alarm-gated     */
+  UI_ACTION_HOME,        /* (no payload)  RECOVERY/op: $H homing — E-stop-checked in glue */
 } ui_action_kind_t;
 
 typedef enum { UI_RT_RESET = 0, UI_RT_FEED_HOLD } ui_realtime_t;
@@ -140,7 +145,14 @@ typedef struct {
   uint8_t override_pct;          /* feed override %                              */
   uint8_t limit_pins;            /* Pn limit-pin bitmask (spec 13 §2.1)          */
   bool    alarm;                 /* alarm latched                                */
+  bool    estop_pressed;         /* physical E-stop pin engaged (active-low). The
+                                    alarm overlay needs this to name the ACTUAL
+                                    cause — a real e-stop vs any other alarm
+                                    (probe / limit / hard-check) — instead of
+                                    labelling every non-limit alarm "e-stop". */
   bool    sd_inserted;           /* SD card present (stock status-bar field)     */
+  bool    homed;                 /* a homing cycle has completed since reset —
+                                    drives the dynamic 4th hub tile (spec 19)   */
 } ui_status_t;
 
 /* ---- render seam (spec 19 §2): injected draw primitives over drivers/st7735.

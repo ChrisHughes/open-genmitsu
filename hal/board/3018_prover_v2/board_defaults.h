@@ -41,4 +41,29 @@ void board_seed_defaults_if_generic(void);
  */
 uint8_t board_settings_are_generic_defaults(void);
 
+/**
+ * One-time migration self-heal: force settings.homing_dir_mask to
+ * BOARD_HOME_DIR_AXIS_MASK (board_config.h) and persist, correcting stale $23
+ * on boards flashed with an older seed (e.g. the pre-2026-12-13 `$23=7` that
+ * homed Z the wrong way). Idempotent: no-op (and no flash write) when $23
+ * already matches. Runs unconditionally — unlike board_seed_defaults_if_generic,
+ * which only touches generic-default settings — so already-configured boards
+ * converge on the board-derived homing direction. Call AFTER
+ * board_seed_defaults_if_generic(), BEFORE stepper_init()/system_init().
+ */
+void board_heal_homing_dir(void);
+
+/**
+ * Migration self-heal: force BITFLAG_INVERT_PROBE_PIN ($6=1) and persist,
+ * correcting a stale $6=0 on boards flashed before the probe-invert seed bit
+ * existed. This board's probe is an inverted NC opto (PB3 rests LOW, actuates
+ * HIGH; bench 2026-12-07) and REQUIRES $6=1 — with $6=0 grbl reads the
+ * resting-LOW pin as 'triggered' and raises EXEC_ALARM_PROBE_FAIL_INITIAL at
+ * probe start (panel ALARM banner + job cancel; owner report #5). Idempotent:
+ * no-op (and no flash write) when $6 is already set. Runs unconditionally —
+ * like board_heal_homing_dir — so already-configured boards converge. Call
+ * AFTER board_seed_defaults_if_generic(), BEFORE stepper_init()/system_init().
+ */
+void board_heal_probe_invert(void);
+
 #endif /* BOARD_DEFAULTS_H */

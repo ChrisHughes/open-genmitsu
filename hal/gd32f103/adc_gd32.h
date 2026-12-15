@@ -24,4 +24,12 @@ void adc_gd32_key_init(void);
    repeatedly to scan the keys. */
 uint32_t adc_gd32_key_read(void);
 
+/* One-shot polled conversion of an ARBITRARY channel (0..9: PA0..PA7 = IN0..7,
+   PB0 = IN8, PB1 = IN9; PC0-5 do not exist on the LQFP48). Reprograms RSQ2 +
+   SAMPT1 per call — safe between conversions (callers always convert after a
+   completed one). Used by the `make mpgtest` pin-spike image (full ADC-pin
+   scan for the MPG pendant dial hypothesis); the keypad path uses KEY_CH via
+   adc_gd32_key_read(). The pin must already be in GPIO_MODE_ANALOG. */
+uint32_t adc_gd32_read_ch(uint8_t ch);
+
 #endif /* ADC_GD32_H */

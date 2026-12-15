@@ -265,6 +265,7 @@ int main(void)
   g_st.spindle_on   = false;
   g_st.override_pct = 100;
   g_st.alarm        = p_estop_pressed();  /* E-stop held at boot latches at once */
+  g_st.estop_pressed = p_estop_pressed(); /* overlay cause: real e-stop, not a guess */
   g_st.limit_pins   = p_limit_mask();
   g_st.sd_inserted  = (sdrc == SD_ERR_NONE);
   if (sdrc == SD_ERR_NONE) {
@@ -301,6 +302,7 @@ int main(void)
     if (estop != g_estop_last) {
       g_estop_last = estop;
       g_st.alarm = estop;
+      g_st.estop_pressed = estop;
       ui_set_status(&g_ui, &g_st);
       uart1_send_string(estop ? "[estop] PRESSED — ALARM screen\r\n"
                               : "[estop] released — alarm clears\r\n");

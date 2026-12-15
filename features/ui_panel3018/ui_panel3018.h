@@ -54,6 +54,15 @@ extern "C" {
    "Back") does not re-arm the auto-advance. */
 #define UI_PANEL3018_SPLASH_TICKS  20u
 
+/* Firmware version string shown on the boot splash (owner 2026-12-12 QoL:
+   "which open-genmitsu build is running?"). Single source of truth for the
+   on-panel version; the #ifndef guard makes it overridable at build time
+   (-DFW_VERSION=\"...\") so a release/CI build can inject it without editing
+   this header. If a serial-banner version is ever added, keep it in step. */
+#ifndef FW_VERSION
+#define FW_VERSION "v0.1.0"
+#endif
+
 /* Bind the panel UI to an already ui_init()'d context: resets board state and
    attaches the board ops. Call once after ui_init. */
 void ui_panel3018_bind(ui_t *ui);

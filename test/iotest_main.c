@@ -21,9 +21,13 @@
 #include "gpio_gd32f103.h"
 #include "board_init.h"
 #include "board_config.h"
+#include "cpu_map_gd32.h"   /* the REAL LIMIT_PIN/LIMIT_MASK/*_LIMIT_BIT macros
+                               (ledger A18) — the spike must test the exact
+                               expressions limits.c:80 computes, not a copy */
 
 void uart1_init(uint32_t baud);
 void uart1_send_string(const char *s);
+void uart1_send_byte(char c);
 int uart1_available(void);
 int uart1_getc(void);
 void delay_ms(uint32_t ms);
@@ -287,6 +291,128 @@ static void estop_test(void)
   uart1_send_string("[estop] done; board_init config restored\r\n");
 }
 
+/* ---- Limit-switch read spike (owner bench 2026-12-13, finding #2) --------
+   The Y limit never triggered during $H and the platform crashed. Before
+   touching any homing logic, prove the READ path end-to-end on the real
+   board, stage by stage:
+     S1 idr    = GPIOB_IDR bit (register truth, read directly)
+     S2 raw    = gpio_read() (the driver path the firmware uses)
+     S3 shift  = (GPIOB_IDR >> LIMIT_SHIFT) bit — the EXACT LIMIT_PIN
+                 expression limits.c:80 computes (uint8 shift-compat, A18)
+     S4 grbl   = the axis-bit result limits_get_state() would return
+                 (with $5=1 there is NO invert — limits.c:84 is skipped —
+                 so the raw level IS the triggered state; mapping via
+                 get_limit_pin_mask = 1<<X/Y/Z_LIMIT_BIT, settings.c:335)
+   All four are logged together on every edge: a disagreement names the
+   broken stage (raw!=idr => gpio port-decode bug; shift!=raw => LIMIT_SHIFT/
+   mapping bug; wrong axis letter => axis-attribution bug). If all axes
+   transition cleanly when actuated, the pin/read path is PROVEN and finding
+   #2 reduces to homing direction / switch placement (needs the vendor's real
+   $23). Owner actuates each switch by hand. PSU MUST BE ON — the limit opto
+   stage is rail-powered (BENCH_DEBUGGING §3: "normal 0 -> triggered 1").
+   Expected per actuation: raw 0->1 TRIGGERED, release -> 0. Read-only:
+   inputs only, no motion, no step pulses. */
+static const struct { char letter; char port; uint32_t pin; uint32_t bit; } k_lim[3] = {
+  { 'X', BOARD_LIMIT_X_PORT, BOARD_LIMIT_X_PIN, X_LIMIT_BIT },
+  { 'Y', BOARD_LIMIT_Y_PORT, BOARD_LIMIT_Y_PIN, Y_LIMIT_BIT },
+  { 'Z', BOARD_LIMIT_Z_PORT, BOARD_LIMIT_Z_PIN, Z_LIMIT_BIT },
+};
+static bool    g_lim_seen[3];   /* at least one observed transition per axis */
+static uint8_t g_lim_prev[3];   /* last raw level per axis (edge detection) */
+
+/* One axis, full chain. event=true tags it as an edge event. `bit` is the
+   axis's X/Y/Z_LIMIT_BIT (the position get_limit_pin_mask indexes into the
+   shifted view); `axis_idx` is the grbl axis index (the bit limits_get_state
+   SETS in its output). On this board they coincide (0/1/2) but are kept
+   separate so the spike tests the real mapping, not an assumption. */
+static void lim_axis_dump(char letter, char port, uint32_t pin,
+                          uint32_t bit, uint8_t axis_idx, bool event)
+{
+  bool     raw   = gpio_read(P(port), pin);              /* S2 driver path */
+  uint32_t idr   = (GPIOB_IDR >> pin) & 1UL;             /* S1 register    */
+  /* S3: the exact bit limits.c:80+88 tests — (IDR >> LIMIT_SHIFT) indexed by
+     the axis's LIMIT_BIT == IDR bit (LIMIT_SHIFT + bit). */
+  uint32_t shift = (GPIOB_IDR >> (LIMIT_SHIFT + bit)) & 1UL;
+  bool agree = (raw == (idr != 0)) && (raw == (shift != 0));
+  uart1_send_string("[lim] ");
+  uart1_send_string(event ? "EVENT " : "state ");
+  uart1_send_byte(letter);                               /* 1-char axis id  */
+  uart1_send_string(": raw="); send_bool(raw);
+  uart1_send_string(" idr="); send_u32(idr);
+  uart1_send_string(" shift="); send_u32(shift);
+  uart1_send_string(" -> grbl bit"); send_u32(axis_idx);
+  uart1_send_string("="); send_bool(raw);  /* $5=1: no invert (limits.c:84) */
+  uart1_send_string(agree ? " [" : " [**STAGE MISMATCH**] [");
+  uart1_send_string(raw ? "TRIGGERED]" : "released]");
+  uart1_send_string("\r\n");
+}
+
+/* Boot diagnostics: the config the chain depends on, then the initial state. */
+static void lim_boot_diag(void)
+{
+  uart1_send_string("[limdiag] === LIMIT READ SPIKE (finding #2) ===\r\n");
+  uart1_send_string("[limdiag] PSU MUST BE ON (rail-powered opto stage).\r\n");
+  uart1_send_string("[limdiag] Actuate each switch by hand (X,Y,Z): expect\r\n");
+  uart1_send_string("[limdiag]   EVENT raw 0->1 TRIGGERED, release -> 0.\r\n");
+  uint32_t enr = RCC_APB2ENR;
+  uart1_send_string("[limdiag] RCC_APB2ENR="); send_hex32(enr);
+  uart1_send_string(" IOPBEN(bit3)="); send_bool((enr >> 3) & 1UL);
+  uart1_send_string(((enr >> 3) & 1UL) ? " OK\r\n"
+                                       : " **FAIL: GPIOB clock off**\r\n");
+  uint32_t pb6 = (GPIOB_CRL >> 24) & 0xFUL;  /* PB6 -> CRL bits [27:24] */
+  uint32_t pb7 = (GPIOB_CRL >> 28) & 0xFUL;  /* PB7 -> CRL bits [31:28] */
+  uint32_t pb8 = GPIOB_CRH & 0xFUL;          /* PB8 -> CRH bits [3:0]   */
+  uart1_send_string("[limdiag] config PB6="); send_u32(pb6);
+  uart1_send_string(" PB7="); send_u32(pb7);
+  uart1_send_string(" PB8="); send_u32(pb8);
+  uart1_send_string(" (expect 0x8 pull-up input each) ");
+  uart1_send_string((pb6 == 8 && pb7 == 8 && pb8 == 8) ? "OK\r\n"
+                                                       : "**CHECK**\r\n");
+  uart1_send_string("[limdiag] LIMIT_SHIFT="); send_u32(LIMIT_SHIFT);
+  uart1_send_string(" (GPIOB_IDR>>6: bit0=PB6/X bit1=PB7/Y bit2=PB8/Z)\r\n");
+  for (unsigned i = 0; i < 3; i++) {
+    lim_axis_dump(k_lim[i].letter, k_lim[i].port, k_lim[i].pin,
+                  k_lim[i].bit, (uint8_t)i, false);
+    g_lim_prev[i] = gpio_read(P(k_lim[i].port), k_lim[i].pin);
+  }
+  uart1_send_string("[limdiag] initial state above; edges log live; 'l'=full dump\r\n");
+}
+
+/* Edge detection — called from the 50 ms slice loop. */
+static void lim_edge_check(void)
+{
+  for (unsigned i = 0; i < 3; i++) {
+    uint8_t now = gpio_read(P(k_lim[i].port), k_lim[i].pin);
+    if (now != g_lim_prev[i]) {
+      g_lim_seen[i] = true;
+      lim_axis_dump(k_lim[i].letter, k_lim[i].port, k_lim[i].pin,
+                    k_lim[i].bit, (uint8_t)i, true);
+      g_lim_prev[i] = now;
+    }
+  }
+}
+
+/* 'l' — on-demand full dump + per-axis verdict. */
+static void lim_full_dump(void)
+{
+  uart1_send_string("[lim] full chain — mask = what limits_get_state() returns\r\n");
+  for (unsigned i = 0; i < 3; i++) {
+    lim_axis_dump(k_lim[i].letter, k_lim[i].port, k_lim[i].pin,
+                  k_lim[i].bit, (uint8_t)i, false);
+  }
+  uint32_t mask = (GPIOB_IDR >> LIMIT_SHIFT) & LIMIT_MASK;  /* $5=1: verbatim */
+  uart1_send_string("[lim] mask bits X="); send_bool(mask & 1UL);
+  uart1_send_string(" Y="); send_bool((mask >> 1) & 1UL);
+  uart1_send_string(" Z="); send_bool((mask >> 2) & 1UL);
+  uart1_send_string(" (1=triggered)\r\n");
+  uart1_send_string("[lim] actuated at least once: X="); send_bool(g_lim_seen[0]);
+  uart1_send_string(" Y="); send_bool(g_lim_seen[1]);
+  uart1_send_string(" Z="); send_bool(g_lim_seen[2]);
+  uart1_send_string("\r\n");
+  uart1_send_string("[lim] NOTE: assumes $5=1 (board seed). If $$ shows $5=0,\r\n");
+  uart1_send_string("[lim]   grbl inverts (limits.c:84) and triggered reads 0.\r\n");
+}
+
 static void poll_rx(void)
 {
   while (uart1_available()) {
@@ -307,6 +433,8 @@ static void poll_rx(void)
       pull_test();
     } else if (c == 'x') {
       enable_test();
+    } else if (c == 'l') {
+      lim_full_dump();
     } else if (c == 'r') {
       /* Software reset (NVIC AIRCR SYSRESETREQ): reruns the FULL boot chain
          (vendor bootloader -> app) WITHOUT touching USB power, so `mon`
@@ -318,7 +446,7 @@ static void poll_rx(void)
       AIRCR = AIRCR_VECTKEY | AIRCR_SYSRESETREQ;
       for (;;) { /* not reached — the reset takes effect within cycles */ }
     } else if (c == 'h') {
-      uart1_send_string("[help] 'a' air | 's' self-test | 'j' SWJ | 'e' estop-pin | 'u' pull | 'x' enable | 'p' hunt | 'r' reset | 500 ms pin report\r\n");
+      uart1_send_string("[help] 'a' air | 's' self-test | 'j' SWJ | 'e' estop-pin | 'u' pull | 'x' enable | 'p' hunt | 'l' LIMIT SPIKE | 'r' reset | 500 ms pin report\r\n");
     }
   }
 }
@@ -329,14 +457,16 @@ int main(void)
   board_init_io();
 
   uart1_send_string("\r\n=== open-genmitsu IO test (M1) ===\r\n");
-  uart1_send_string("GD32F103 @ 72 MHz | raw pin levels | 'h'=help 'a'=air 's'=selftest 'j'=swj 'e'=estop 'u'=pull 'x'=enable 'p'=hunt 'r'=reset\r\n");
+  uart1_send_string("GD32F103 @ 72 MHz | raw pin levels | 'h'=help 'a'=air 's'=selftest 'j'=swj 'e'=estop 'u'=pull 'x'=enable 'p'=hunt 'l'=LIMIT SPIKE 'r'=reset\r\n");
   report_boot_diagnostics();
   selftest_bop_bc();
+  lim_boot_diag();
 
   for (;;) {
     for (uint32_t slice = 0; slice < 10; slice++) {
       delay_ms(50);
       poll_rx();
+      lim_edge_check();          /* limit-spike edges log within ~50 ms */
     }
     report_pins();
   }

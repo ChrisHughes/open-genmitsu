@@ -8,6 +8,7 @@
   Part of open-genmitsu. GPLv3.
 */
 #include "ui.h"
+#include "motion_gate.h"   /* motion_gate_allows — shared motion-lockout policy */
 #include <string.h>   /* memset */
 
 void ui_init(ui_t *ui, const ui_render_t *render,
@@ -47,27 +48,26 @@ void ui_reset(ui_t *ui)
 /* Forward an action to the adapter.
  *
  * Safety invariant (owner 2026-12-12 — safety critical): dismissing the alarm
- * banner is NOT clearing the alarm. While `status.alarm` is up this function
- * drops motion/energizing intents (JOG / SPINDLE / GCODE) — the fault must
+ * banner is NOT clearing the alarm. While `status.alarm` is up, motion/
+ * energizing intents (JOG / SPINDLE / GCODE) are dropped — the fault must
  * actually clear (`status.alarm` -> false) before any CNC operation is
  * permitted. Recovery channels (REALTIME reset, settings, zero) are never
- * gated, so nothing deadlocks. This is defense in depth: the backend remains
- * the authority (grbl enforces STATE_ALARM natively) and the action adapter
- * must never route motion around it. */
+ * gated, so nothing deadlocks.
+ *
+ * The POLICY lives in features/motion_gate (motion_gate_allows) — the single
+ * source of truth shared with the MPG pendant's direct gate emit, so the panel
+ * path and the pendant path can never diverge (architectural seam fix, owner
+ * 2026-12-14). This function is a thin shim: apply that predicate to the UI's
+ * own status snapshot, then forward to the injected sink. Defense in depth: the
+ * backend remains the authority (grbl enforces STATE_ALARM natively) and the
+ * action adapter must never route motion around it. */
 void ui_emit_action(ui_t *ui, const ui_action_t *action)
 {
   if (ui == NULL || ui->action == NULL || action == NULL) {
     return;
   }
-  if (ui->status.alarm) {
-    switch (action->kind) {
-      case UI_ACTION_JOG:
-      case UI_ACTION_SPINDLE:
-      case UI_ACTION_GCODE:
-        return; /* suppressed until the fault actually clears */
-      default:
-        break;
-    }
+  if (!motion_gate_allows(ui->status.alarm, action->kind)) {
+    return; /* motion/energizing suppressed until the fault actually clears */
   }
   ui->action(ui->action_user, action);
 }

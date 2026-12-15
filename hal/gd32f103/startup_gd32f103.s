@@ -37,13 +37,15 @@
        vector index 53) = host-UART RX/TX dispatcher are wired to the native
        engines (stepper_gd32.c / serial_gd32.c) via the weak aliases below; every
        other IRQ defaults (banner/iotest link neither engine and use none). */
-    /* IRQ8 (EXTI line 2, vector index 24) = E-stop (PB2) input. It sits inside
-       the leading .rept 28, so rebuild that block: IRQ0-7 default, EXTI2 at
-       IRQ8, IRQ9-27 default. (GD32 UM Table 6-2: EXTI line2 = IRQ8, NOT IRQ9 —
-       IRQ9 is EXTI line3; enabling the wrong line left the E-stop ISR dead.) */
-    .rept 8                  /* IRQ0-7 = vector index 16-23              */
+    /* IRQ7 (EXTI line 1, vector index 23) = MPG encoder B (PA1). It sits
+       inside the leading .rept, so the block is rebuilt AGAIN: IRQ0-6
+       default, EXTI1 at IRQ7, EXTI2 at IRQ8, IRQ9-27 default. (MPG
+       discovery, 2026-12-12; GD32 UM Table 6-2: EXTI line1 = IRQ7 —
+       cross-checked against the stock firmware's IRQ7 handler.) */
+    .rept 7                  /* IRQ0-6 = vector index 16-22              */
     .word Default_Handler
     .endr
+    .word EXTI1_IRQHandler   /* IRQ7  = vector index 23: MPG encoder B (EXTI line 1) */
     .word EXTI2_IRQHandler   /* IRQ8  = vector index 24: E-stop (EXTI line 2) */
     .rept 19                 /* IRQ9-27 = vector index 25-43             */
     .word Default_Handler
@@ -91,11 +93,16 @@
        strong USART1_IRQHandler in serial_gd32.c overrides this. */
     .weak USART1_IRQHandler
     .thumb_set USART1_IRQHandler, Default_Handler
-    /* E-stop (EXTI line 2, IRQ9). Weak so banner/iotest (which do not link
+    /* E-stop (EXTI line 2, IRQ8). Weak so banner/iotest (which do not link
        estop_gd32.c) still resolve to Default_Handler; the firmware build's
        strong EXTI2_IRQHandler in estop_gd32.c overrides this. */
     .weak EXTI2_IRQHandler
     .thumb_set EXTI2_IRQHandler, Default_Handler
+    /* MPG encoder B (EXTI line 1, IRQ7). Weak so banner/iotest/mpgtest
+       (which do not link mpg_gd32.c) still resolve to Default_Handler; the
+       firmware build's strong EXTI1_IRQHandler in mpg_gd32.c overrides this. */
+    .weak EXTI1_IRQHandler
+    .thumb_set EXTI1_IRQHandler, Default_Handler
 
 /* ---- Reset handler ---- */
     .thumb_func

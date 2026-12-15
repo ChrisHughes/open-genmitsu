@@ -92,6 +92,7 @@ typedef struct {
   uint8_t  limit_mask;        /* raw limit-pin bits, bit0/1/2 = X/Y/Z          */
   bool     estop_pressed;     /* E-stop pin active (physical, overrides state) */
   bool     sd_inserted;       /* SD present (v1 firmware: always false)        */
+  bool     homed;             /* a homing cycle has completed (glue-tracked)   */
   uint8_t  override_pct;      /* feed override % (sys.f_override * 100)        */
   bool     spindle_on;        /* last COMMANDED spindle state (glue-tracked)   */
   uint16_t spindle_rpm;       /* last COMMANDED S                               */

@@ -12,8 +12,18 @@
       runtime by the stepper engine OR'ing BOARD_DIR_INVERT_AXIS_MASK (A14).
       Ledger: verify Y direction on the first motion test; if the vendor
       machine's Y was in fact inverted, `$$3=2` is a one-command fix.
-    - `$23` (homing dir mask) ships 7, not the vendor's 3 — corrected homing
-      per spec 07 / decision log.
+    - `$23` (homing dir mask) ships BOARD_HOME_DIR_AXIS_MASK (board_config.h)
+      = 1: X homes negative, Y homes positive = BACK, Z homes positive = UP to
+      the top-of-travel limit (owner bench 2026-12-14; sign model source-verified
+      in limits.c — $23 bit SET = home NEGATIVE, CLEAR = home POSITIVE). NOTE:
+      the earlier "vendor's $23=3 omits Z" claim was wrong ($23 is a DIRECTION
+      mask, not an enable; Q2's "vendor homing broken, Z down" implies the
+      vendor value has the Z bit SET, e.g. 7). Y direction RESOLVED (bench
+      finding #2, 2026-12-14): the machine zero is back-left, so Y homes to the
+      BACK (+Y); the front (-Y) limit switch was mechanically bound by an
+      over-length screw (assembly error) and had never been used — see
+      board_config.h. A one-time self-heal corrects a stale $23 (e.g. the old
+      3) on boards already flashed.
 
   Part of open-genmitsu. GPLv3.
 */
@@ -87,10 +97,47 @@ void board_seed_defaults_if_generic(void)
      Other flag bits stay at the GENERIC defaults ($4/$20/$32 = 0 = vendor). */
   settings.flags |= BITFLAG_INVERT_LIMIT_PINS | BITFLAG_INVERT_PROBE_PIN |
                     BITFLAG_HARD_LIMIT_ENABLE | BITFLAG_HOMING_ENABLE;
-  settings.homing_dir_mask = 7;             /* $23: corrected homing (spec 07) */
+  settings.homing_dir_mask = BOARD_HOME_DIR_AXIS_MASK;  /* $23: board-derived homing dirs (spec 08, owner 2026-12-13) */
   settings.homing_feed_rate = 100.0;        /* $24 mm/min */
   settings.homing_pulloff = 2.0;            /* $27 mm */
   /* $3 dir_invert stays 0 (file header); Z rides the runtime board mask (A14). */
 
+  write_global_settings();  /* persist; block-write auto-commits the flash page */
+}
+
+void board_heal_homing_dir(void)
+{
+  /* Migration self-heal (owner 2026-12-13): boards flashed before this change
+     carry a stale $23 (e.g. 7, which homed Z down toward the workpiece). The
+     seed path above only runs on generic-default settings, so it would never
+     touch those boards. Force $23 to the board-derived mask here and persist.
+     Idempotent: when $23 already matches, skip the write entirely (no flash
+     wear, no settings-version churn). */
+  if (settings.homing_dir_mask == BOARD_HOME_DIR_AXIS_MASK) { return; }
+  settings.homing_dir_mask = BOARD_HOME_DIR_AXIS_MASK;
+  write_global_settings();  /* persist; block-write auto-commits the flash page */
+}
+
+void board_heal_probe_invert(void)
+{
+  /* Migration self-heal (owner bench 2026-12-14, report #5 follow-up): the
+     $6 probe-invert seed bit above only lands on GENERIC-default settings, so a
+     board flashed with an older seed (or seeded before $6 was baked) keeps a
+     stale $6=0 — and re-flashing never fixes it, because the settings page
+     (flash 0x1E000) survives the app re-flash and the seed stays gated.
+
+     This board's probe is an inverted NC opto, bench-verified 2026-12-07: PB3
+     rests LOW (0) and actuates HIGH (1). grbl REQUIRES $6=1 for that polarity
+     (probe.c: with the invert bit CLEAR, probe_get_state() XORs the raw pin, so
+     the resting-LOW pin reads 'triggered'); mc_probe_cycle() then raises
+     EXEC_ALARM_PROBE_FAIL_INITIAL the instant a G38.x cycle starts — which the
+     panel surfaces as its ALARM banner (fixed 'e-stop / reset' hint) + job
+     cancel, with the physical E-stop never touched (owner report #5). Force
+     $6=1 here and persist. Idempotent: no flash write when already set. Runs
+     unconditionally (like board_heal_homing_dir), so already-flashed boards
+     converge. probe_init() + every mc_probe_cycle() re-derive the invert mask
+     from settings.flags, so no extra probe_configure_invert_mask() call here. */
+  if (bit_istrue(settings.flags, BITFLAG_INVERT_PROBE_PIN)) { return; }
+  settings.flags |= BITFLAG_INVERT_PROBE_PIN;
   write_global_settings();  /* persist; block-write auto-commits the flash page */
 }

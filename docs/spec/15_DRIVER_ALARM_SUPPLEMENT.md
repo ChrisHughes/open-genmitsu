@@ -4,6 +4,15 @@
 > 0x08006800–0x0801E400) + Ghidra/objdump. Purpose: locate the MCU pin carrying the
 > TB67S109AFTG wired-OR driver alarm (`nALM`/`LO`), and correct the e-stop pin in `04`.
 > Every claim cites a function address, literal-pool slot, or RAM address.
+>
+> **⚠️ 2026-12-13 — §3–§4 (and the TL;DR bullets below) are SUPERSEDED by `20_ALARM_SYSTEM.md`
+> (spec 20).** Spec 20 (full-flash + Ghidra) corrects the core framing here: **PB3 is the *probe*
+> pin — the stock fw has NO driver-alarm concept and NO background PB3 polling** (PB3 is read only
+> at probe-cycle sites + the `Pn:` status report, never during normal motion); **alarm 4/5 are
+> probe-fault codes**, not driver-alarm codes; there is **no "stall ⇒ Check Limits" reaction** (a
+> driver fault outside a probe window is simply not seen); and with `$6=1` **active = PB3 HIGH**
+> (not the "idle HIGH / fault pulls LOW" assumed below). The E-stop = PB2 finding stands. Read
+> spec 20 first; the sections below are kept for the record.
 
 ## TL;DR
 - **E-stop is PB2, not PB4.** `04` §3 is wrong (mask `4` = GPIOB bit 2).

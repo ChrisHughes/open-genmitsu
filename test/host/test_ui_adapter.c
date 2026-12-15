@@ -286,6 +286,7 @@ static void test_status_update(void)
 
   ui_adapter_status_update(&st, &m);
   CHECK(!st.alarm && st.mstate == UI_MSTATE_IDLE, "idle state -> no alarm");
+  CHECK(!st.estop_pressed, "estop_pressed passthrough (pin clear)");
   CHECK(st.mpos[0] == 10.0f, "mpos X = 800/80 = 10 mm");
   CHECK(st.mpos[1] == -5.0f, "mpos Y = -400/80 = -5 mm");
   CHECK(st.wpos[0] == 9.0f, "wpos X = (800-80)/80 = 9 mm");
@@ -300,6 +301,7 @@ static void test_status_update(void)
   m.estop_pressed = true;
   ui_adapter_status_update(&st, &m);
   CHECK(st.alarm, "estop pressed -> alarm even in idle state");
+  CHECK(st.estop_pressed, "estop_pressed passthrough (pin engaged)");
 
   /* ALARM state maps through too. */
   m.estop_pressed = false;
@@ -321,6 +323,34 @@ static void test_status_update(void)
   CHECK(st2.mpos[0] != 0.0f, "null machine leaves status untouched");
 }
 
+static void test_format_unlock(void)
+{
+  printf("test_format_unlock\n");
+  ui_action_t a;
+  char buf[16];
+  ui_adapter_emit_t e;
+
+  memset(&a, 0, sizeof(a));
+  a.kind = UI_ACTION_UNLOCK;
+  e = ui_adapter_format_action(&a, buf, sizeof(buf));
+  CHECK(e == UI_ADAPTER_EMIT_LINE, "unlock emits a line");
+  CHECK(strcmp(buf, "$X") == 0, "unlock -> $X (host parity)");
+}
+
+static void test_format_home(void)
+{
+  printf("test_format_home\n");
+  ui_action_t a;
+  char buf[16];
+  ui_adapter_emit_t e;
+
+  memset(&a, 0, sizeof(a));
+  a.kind = UI_ACTION_HOME;
+  e = ui_adapter_format_action(&a, buf, sizeof(buf));
+  CHECK(e == UI_ADAPTER_EMIT_LINE, "home emits a line");
+  CHECK(strcmp(buf, "$H") == 0, "home -> $H (host parity)");
+}
+
 int main(void)
 {
   test_state_constants();
@@ -329,6 +359,8 @@ int main(void)
   test_format_gcode_zero();
   test_format_realtime_settings();
   test_format_guards();
+  test_format_unlock();
+  test_format_home();
   test_map_state();
   test_steps_to_mm();
   test_status_update();

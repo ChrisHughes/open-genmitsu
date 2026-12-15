@@ -5,6 +5,14 @@
 > `firmware.bin`) + Ghidra decompile (`analysis_output/decompiled_all.txt`) + objdump disasm.
 > Answers the clean agent's five vendor-firmware questions about the TB67S109A step path.
 > Every claim cites a function address, literal-pool slot, or RAM address.
+>
+> **⚠️ 2026-12-13 — §7 ("PB3 = driver-alarm input") is SUPERSEDED by `20_ALARM_SYSTEM.md`
+> (spec 20).** Spec 20 establishes that **PB3 is the *probe* pin, not a driver-alarm input**: the
+> stock fw has no driver-alarm concept and no background PB3 polling — PB3 is read only at
+> probe-cycle sites (behind the armed flag `0x20000028`) + the `Pn:` status report. Alarm 4/5 are
+> probe-fault codes; a driver fault outside a probe window is invisible to the stock fw. The
+> step-path / TB67S109A wiring findings elsewhere in this spec stand; only the §7 "driver-alarm
+> input" framing is corrected. Read spec 20 first.
 
 ## 0. Correction to an earlier working note (do not propagate)
 A mid-analysis note claimed `0x40010C00` = GPIOC and therefore "E-stop = PC2, alarm = PC3".

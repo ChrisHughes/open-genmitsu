@@ -318,5 +318,75 @@ The owner reviewed the blueprint + the stock offline-controller manual (p.29-33)
    point, then hit enter to start — the FILE/RUN flow (P3) must expose this.
 9. **Settings (note 4):** the stock settings page is Jog Feed, Spindle RPM, Probe Feed, Probe Tool
    Height, Z-Rise Height — all stored / relayed (SETTINGS mode, P4; landed early, host-tested).
+   **Semantics (owner 2026-12-14):** Probe Tool Height + Z-Rise Height are inputs to the
+   post-probe work-surface math — the probe measures Z from 0 down to the probe test pad,
+   `pad_Z + Probe Tool Height` = spoilboard/bed height, minus Z-Rise Height (clamps/fixtures
+   under the work) = work surface. The math is not implemented yet. Probe Tool Height does
+   NOT cap the descent: the stock probe line is a fixed relative travel (spec 18 §3.2
+   `G21 G91 G38.2 Z-50 F<feed>`), so the PREPARE probe emits that stock-parity fixed descent
+   independent of Probe Tool Height (owner 2026-12-14 — the earlier Probe-Ht travel cap was
+   an undocumented inference that caused a false PROBE_FAIL_CONTACT).
 10. **Board segmentation (note 5):** the UI is segmented into `features/ui_panel3018/` for this
     controller's screen size / control scheme; other Genmitsu boards get sibling folders (§7).
+
+## 10. MPG + LCD render-performance design (2026-12-12, agent analysis — DRAFT)
+
+**Requirement (owner):** the MPG wheel must drive the on-screen DRO **without blocking the jog
+path** — "don't lose steps on the expensive LCD redraw" — preferring region-only updates (the
+axis-number area) over full repaints.
+
+### 10a. Architectural facts first
+
+- **Steps cannot literally be lost by LCD work.** Step pulses are generated in the TIM2 ISR
+  (`stepper_gd32.c`), independent of the main loop. What a blocking redraw *does* degrade:
+  (1) jog-command latency (MPG deltas wait for the idle hook), (2) key responsiveness (the 20 ms
+  key-scan poll is starved), (3) the serial RX ring — 128 B @ 115200 ≈ **11 ms** window, shorter
+  than a full redraw (host bytes, incl. 0x18/feed-hold, drop if the host is streaming; the
+  physical E-stop EXTI stays the authoritative safety net), (4) DRO lag.
+- **Measured cost model (why the owner's concern is well founded).** SPI2 data phase =
+  APB1/8 = **4.5 MHz** (~2–2.5 µs/byte incl. polling overhead). A full JOG-screen redraw today:
+  body fill 128×144×2 B = 36,864 B ≈ **65 ms** of wire alone; DRO text via `st7735_draw_text`
+  emits **one 1×1 `fill_rect` per lit pixel** (each = CASET/RASET + RAMWR transaction ≈ 12 B
+  overhead) ≈ 9 ms for the three 9-glyph fields; status bar ≈ 7 ms + text. Total ≈ **~80–100 ms
+  blocking per redraw**. `ui_set_status()` marks dirty on *every* WPos change, so during motion
+  the hook is redraw-saturated at the 100 ms status cadence. (The "a few ms" comment in
+  `ui_machine_gd32.c` lines 37–40 understates a full frame — correct it during implementation.)
+
+### 10b. Fix stack (phased; each independently bench-verifiable)
+
+1. **Dirty-rect DRO fast path (owner's proposal — correct).** `jog_draw` caches the last string
+   per axis field; on a redraw in JOG mode whose only changes are the `wpos` strings, repaint
+   **only the changed axis-field rects** (per-field memcmp; an untouched axis costs zero SPI).
+   No full-body fill. Lives in `ui_panel3018` — the board module owns its own geometry, keeping
+   the `features/ui` seam thin (2026-12-12 thin-seam decision). Cost: one field ≈ 60×11 px window
+   ≈ 1.3 KB ≈ **~3 ms @4.5 MHz, <1 ms @18 MHz** — vs ~90 ms today (**30–90×**). Later refinement
+   if ever needed: per-character diff (only the changed digit cells).
+2. **Buffered text streaming (`drivers/st7735/st7735_text.c`).** Rewrite `st7735_draw_text` to
+   render the string into a staging buffer and stream **one windowed RAMWR** instead of per-pixel
+   fill_rects. Signature unchanged — `st7735_t` already carries begin/cmd/data/end, and the host
+   tests keep recording through the same mock. ~5× on all text; prerequisite for (1) to pay off.
+3. **Hook ordering — jog before draw.** The idle hook becomes: keys → **MPG delta drain**
+   (inject `$J=G91`, smoothness cap per poll) → status refresh → **draw last** (the only
+   unbounded work). MPG input: the EXTI ISR only bumps a volatile counter (µs-scale per edge;
+   single-digit-% CPU at fast wheel speeds); the drain deltas a **cumulative** counter, so even
+   if a draw stalls the hook, **no position is lost** — the counter is authoritative and the
+   deltas are exactly what the wheel turned. Batching only affects feel, never accuracy.
+4. **SPI clock bench knob.** LCD data phase 4.5 MHz → 9/18 MHz (`spi2_set_psc()` already exists;
+   ST7735S write-cycle max ≈ 20 MHz per datasheet; the HC245 bus is fast; the SD is deselected
+   on the shared bus). Full-frame wire time 72.8 ms → 18.2 ms @18 MHz. One-line bench-tunable
+   knob (config-not-guesses rule); SD keeps its own lower init clock.
+5. **Deferred: chunked full redraws** (row-band interleaving across hook calls). Only if the
+   bench shows mode-change full repaints still hurt. With 1–4 a full redraw is ~25–45 ms and
+   user-initiated/rare; chunking adds torn-frame + renderer-state complexity — earn it with
+   measurements, don't pre-pay it.
+
+### 10c. Safety + scope notes
+
+- RX-ring overflow during redraws is bounded and host-only; optional mitigation if v2 hostlink
+  streaming needs it: ring 128 → 256 B (+128 B SRAM; ~13 KB free of 20 KB).
+- The render design is **input-source-agnostic**: until dirty-agent Q24–Q28 answer how the
+  pendant's axis-select/step lines wire in, the DRO fast path serves the panel's own axis keys
+  + STEP ladder identically; adding `UI_EVT_MPG` as a source (per §6) changes the event feed,
+  not the render path.
+- Build order: (2) text streaming → (1) DRO fast path → (3) hook ordering (with the MPG driver,
+  section I questions) → (4) SPI knob on the bench. (2)+(1) are pure/host-testable today.

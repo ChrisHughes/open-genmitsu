@@ -37,11 +37,12 @@
 | `12_UPSTREAM_INTEGRATION.md` | Fork point, seam policy, spec→upstream mapping | new 2025-12-06 |
 | `13_UI_UX_PLAN.md` | Offline panel: current behavior map + improvement plan | new 2025-12-06 |
 | `14_SCAFFOLDING_PRIMER.md` | Build instructions, findings digest, first-power-on test plan | new 2025-12-06 |
-| `15_DRIVER_ALARM_SUPPLEMENT.md` | Driver/alarm behavior supplement | new |
-| `16_STEPPER_STEP_PATH.md` | Stepper step-path decode | new |
+| `15_DRIVER_ALARM_SUPPLEMENT.md` | Driver/alarm behavior supplement | **§3–§4 SUPERSEDED by `20` (2026-12-13)** — PB3 is the *probe* pin, not a polled driver-alarm input; E-stop = PB2 finding stands |
+| `16_STEPPER_STEP_PATH.md` | Stepper step-path decode | **§7 SUPERSEDED by `20` (2026-12-13)** — "PB3 = driver-alarm input" corrected; step-path / TB67S109A wiring findings stand |
 | `17_SD_FILE_IO_AND_UPLOAD.md` | SD file I/O, serial upload path, bootloader update (Section H) | **resolved 2026-12-10**; USART3-auth boot-gate claim retracted (owner) |
 | `18_OFFLINE_PANEL_LCD_AND_KEYS.md` | Offline panel LCD (ST7735-class) + keystroke + UI state-machine map | **new 2026-12-10** — clean-agent UI build reference |
 | `19_PANEL_UI_STATE_MACHINE.md` | Panel UI state-machine blueprint: modes, input/action/render seams, extension points (ATC / spindle-reverse / MPG / calibration) | **DRAFT 2026-12-11** — awaiting owner input (§9) |
+| `20_ALARM_SYSTEM.md` | Alarm system: state machine, latch/unlock semantics, and the dual-purpose PB3 probe/alarm line | **NEW 2026-12-13** — authoritative alarm spec; **supersedes/corrects `15` §3–§4 + `16` §7** (PB3 = probe pin, no background driver-alarm polling) |
 
 ## Source artifacts
 

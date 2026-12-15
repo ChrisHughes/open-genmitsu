@@ -45,6 +45,7 @@
    stays host-includable for unit tests. */
 extern volatile uint32_t og_compat_ddr_shadow;   /* absorbs all XXX_DDR writes   */
 extern volatile uint32_t og_compat_pcint_shadow; /* absorbs PCICR / PCMSK writes */
+extern volatile uint32_t og_compat_coolant_shadow; /* absorbs COOLANT_FLOOD_PORT (air-assist owns PA11) */
 
 /* AVR Pin-Charge-Interrupt control register — grbl's limits.c/system.c write
    PCICR to enable the (AVR-only) pin-change interrupts. GD32 has no PCINT (limits
@@ -212,22 +213,19 @@ extern volatile uint32_t og_compat_pcint_shadow; /* absorbs PCICR / PCMSK writes
 #endif
 
 /* ---- Coolant / air assist. This engraver board has no flood/mist coolant; the
-   "coolant-class" output IS the air-assist relay (board: PA11). M8 (flood) maps
-   here; the air-assist feature + AIRASSIST_MODE reconcile M4/M7/M8 in M2(c)/M3
-   (GPIOA ODR-RMW vs the stepper ISR is that milestone's concern). ENABLE_M7 is
+   "coolant-class" output IS the air-assist relay (board: PA11). The PHYSICAL
+   PA11 output is owned by air_assist_gd32 (atomic BOP/BC, AIRASSIST_MODE
+   matrix: default LASER = air assist follows the spindle). grbl's
+   coolant_control must NOT RMW-write GPIOA here — that raced the stepper ISR
+   and fought the air-assist owner — so COOLANT_FLOOD_PORT maps to an inert RAM
+   sink: coolant_control still tracks flood state there, keeping
+   coolant_get_state() correct (status reports + the air-assist M8_FOLLOW input)
+   without writing the physical pin behind air_assist_gd32's back. ENABLE_M7 is
    OFF (config.h) and there is no mist pin, so COOLANT_MIST_* are intentionally
    left undefined — enabling M7 without a board_config mist pin fails loudly. ---- */
 #define COOLANT_FLOOD_BIT BOARD_AIR_ASSIST_PIN
-#define COOLANT_FLOOD_DDR og_compat_ddr_shadow   /* board_init: output */
-#if   BOARD_AIR_ASSIST_PORT == 'A'
-  #define COOLANT_FLOOD_PORT GPIOA_ODR
-#elif BOARD_AIR_ASSIST_PORT == 'B'
-  #define COOLANT_FLOOD_PORT GPIOB_ODR
-#elif BOARD_AIR_ASSIST_PORT == 'C'
-  #define COOLANT_FLOOD_PORT GPIOC_ODR
-#else
-  #error "board_config: unsupported air-assist/coolant port"
-#endif
+#define COOLANT_FLOOD_DDR og_compat_ddr_shadow   /* board_init: output (PA11) */
+#define COOLANT_FLOOD_PORT og_compat_coolant_shadow /* inert sink; air_assist_gd32 owns PA11 */
 
 /* ---- User control pins (reset / feed hold / cycle start / safety door).
    DISABLED on this board: the physical control buttons live on the offline

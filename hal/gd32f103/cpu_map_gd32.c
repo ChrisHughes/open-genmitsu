@@ -16,6 +16,12 @@
 volatile uint32_t og_compat_ddr_shadow = 0;
 /* Absorbs grbl PCICR / PCMSK writes (no AVR PCINT on GD32; limits are polled). */
 volatile uint32_t og_compat_pcint_shadow = 0;
+/* Absorbs grbl COOLANT_FLOOD_PORT writes (M8 flood). The physical PA11
+   air-assist / direction-reverse relay is owned by air_assist_gd32 (atomic
+   BOP/BC); grbl's coolant_control tracks flood state here so coolant_get_state()
+   stays correct (status reports + the air-assist M8_FOLLOW input) without
+   RMW-writing the GPIOA register the stepper ISR also uses. */
+volatile uint32_t og_compat_coolant_shadow = 0;
 /* SREG stand-in: the byte grbl's `sreg = SREG` reads and `SREG = sreg` writes.
    NOTE: a bare `SREG = sreg` byte store CANNOT write the Cortex-M3 PRIMASK
    register, so it must never be relied on to restore the interrupt state. The

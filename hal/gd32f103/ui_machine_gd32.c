@@ -34,10 +34,13 @@
       ring. During a planner-full busy-wait (long G-code program with a full
       buffer) the UI briefly pauses; it resumes when grbl drains. Bounded,
       not a hang.
-    - A full-screen redraw takes a few ms of polled SPI2; during that window
-      incoming host bytes buffer in the RX ring (ISR-driven). At 115200 the
-      128-byte ring holds ~11 ms — ample for panel-era traffic (hostlink
-      streaming is v2).
+    - A FULL-screen redraw costs ~80-100 ms of polled SPI2 (spec 19 §10a — the
+      old "few ms" note understated it: the JOG body fill alone is ~65 ms).
+      During that window incoming host bytes buffer in the RX ring (ISR-driven);
+      at 115200 the 128-byte ring holds ~11 ms. The dirty-rect DRO fast path
+      (ui_panel3018 p_draw, spec 19 §10b-1) keeps the common motion case to a
+      ~1-3 ms axis-field repaint, so jogging never saturates the hook; full
+      repaints are mode-change / setup-only and rare.
     - spindle_on/rpm + feed in the status snapshot are COMMANDED-state
       tracking (what the panel last injected), not grbl runtime reads; a
       reset (mc_reset) clears the spindle tracker, matching grbl's
@@ -61,9 +64,12 @@
 #include "ui_gd32.h"         /* panel UI binding (keypad + render + action sink) */
 #include "ui.h"              /* ui_t / ui_tick / ui_draw / ui_set_status */
 #include "ui_adapter.h"      /* action <-> grbl mapping (features/ui_adapter) */
+#include "motion_gate.h"     /* motion-permission gate (features/motion_gate) */
 #include "keypad.h"          /* key_id_t (log names) */
 #include "gpio_gd32f103.h"   /* read-only pin monitor */
 #include "board_config.h"    /* BOARD_* pin map */
+#include "mpg_gd32.h"        /* MPG pendant: wheel counter + selection dials */
+#include "air_assist_gd32.h" /* PA11 air-assist / relay refresh (idle safety net) */
 
 /* Compile-time axis-count parity (enum constants are not preprocessor
    macros, so this is a type-level assert, not an #if): grbl's N_AXIS and
@@ -95,8 +101,24 @@ void uart1_send_string(const char *s);
 #define UI_STATUS_MS    100u   /* status refresh / DRO cadence (bounds redraw cost) */
 #define UI_BEAT_MS      1000u  /* serial heartbeat (bench observability) */
 
+/* Shared hex digit table for the serial logs (state / alarm flags). */
+static const char k_hex[] = "0123456789ABCDEF";
+
+#if BOARD_KEY_BEEP
+/* Key-press audio beep (defined after ui_idle_hook; forward-declared here —
+   ui_idle_hook services the pulse, on_key triggers it). */
+static void beep_trigger(void);
+static void beep_service(void);
+#endif
+
 /* ---- live UI + status (this TU owns them; the binding renders them) ---- */
 static ui_t g_ui;
+/* Motion-permission gate (features/motion_gate): the MPG's direct emit path.
+   The panel's keys still ride ui_emit_action, which applies the SAME
+   motion_gate_allows predicate — single source of truth, so the two paths can
+   never diverge. refresh_status() keeps g_gate.alarm in lockstep with the
+   alarm shown to the operator. */
+static motion_gate_t g_gate;
 static ui_status_t g_st;
 static ui_status_t g_st_prev;   /* change-detection mirror for ui_set_status */
 
@@ -105,9 +127,20 @@ static bool     g_spindle_on  = false;
 static uint16_t g_spindle_rpm = 0;
 static float    g_last_feed   = 0.0f;
 
-/* Edge trackers for the serial log (E-stop / limit transitions). */
+/* Homed tracking (best-effort, v1): grbl exposes no "homed" flag, so the glue
+   watches the homing cycle — a STATE_HOMING edge latches g_homing_seen; when
+   the state leaves HOMING without ALARM, the cycle completed and g_homed
+   latches. A reset mid-homing is indistinguishable from a completed cycle
+   here; harmless in v1 because the Start-Project hub tile also needs
+   sd_inserted (always false in v1), so g_homed never changes what the hub
+   shows today. Refine with the P3 SD/homing parity. */
+static bool g_homed       = false;
+static bool g_homing_seen = false;
+
+/* Edge trackers for the serial log (E-stop / limit / probe transitions). */
 static bool    g_estop_last = false;
 static uint8_t g_lim_last   = 0;
+static bool    g_probe_last = false;
 
 /* Timebase state (DWT deltas accumulated into whole ms). */
 static uint32_t g_last_cyc;
@@ -143,6 +176,15 @@ static uint8_t p_limit_mask(void)
   return m;
 }
 
+/* Probe input level (board: PB3) — raw read for the boot diagnostic only.
+   grbl's probe_state_monitor() owns the runtime probe read during G38.x. This
+   board's probe is an inverted NC opto (rests LOW=0, actuates HIGH=1; bench
+   2026-12-07), so PB3=1 at rest means the input is open/disconnected. */
+static bool p_probe_level(void)
+{
+  return gpio_read((gpio_port_t)BOARD_PROBE_PORT, BOARD_PROBE_PIN);
+}
+
 /* ---- inbound: grbl + pins -> ui_status_t (change-detected push) ---- */
 static void refresh_status(void)
 {
@@ -171,7 +213,26 @@ static void refresh_status(void)
     m.steps_per_mm[i] = settings.steps_per_mm[i];
   }
 
+  /* Homed tracking (see comment above): latch on the HOMING edge, complete on
+     a non-alarm exit. m.grbl_state is sys.state, read at the top of this fn. */
+  {
+    const bool homing = (m.grbl_state & ADAPTER_STATE_HOMING) != 0;
+    if (homing) {
+      g_homing_seen = true;
+    } else if (g_homing_seen) {
+      g_homing_seen = false;
+      g_homed = (m.grbl_state & ADAPTER_STATE_ALARM) == 0;
+    }
+  }
+  m.homed = g_homed;
+
   ui_adapter_status_update(&g_st, &m);
+
+  /* Keep the motion gate's lockout in lockstep with the alarm we show the
+     operator (grbl STATE_ALARM OR physical E-stop, computed above). The panel
+     path gates on ui->status.alarm (pushed below via ui_set_status); the MPG
+     path gates on g_gate.alarm — same value, so the paths never diverge. */
+  motion_gate_set_alarm(&g_gate, g_st.alarm);
 
   /* Edge-log the safety inputs (bench observability, uitest-style). */
   if (m.estop_pressed != g_estop_last) {
@@ -187,12 +248,166 @@ static void refresh_status(void)
     uart1_send_string("\r\n");
   }
 
+  /* Probe-pin edge log (bench diagnostic — owner probe fault, 2026-12-14):
+     lets the owner watch PB3 toggle on the serial console during a G38.x
+     cycle, decisive for whether the probe opto actually actuates. This board's
+     probe is an inverted NC opto: rests LOW (0), contact drives it HIGH (1).
+     A "TRIG" line during a probe = the opto IS seeing contact (so the fault is
+     elsewhere, e.g. travel/height or the retreat); NO TRIG line = the probe
+     never contacts (opto / wiring / plate / travel). Mirrors [estop]/[lim]. */
+  {
+    bool pr = p_probe_level();
+    if (pr != g_probe_last) {
+      g_probe_last = pr;
+      uart1_send_string(pr ? "[probe] PB3=1 (TRIG)\r\n"
+                           : "[probe] PB3=0 (rest)\r\n");
+    }
+  }
+
   /* Push only on change: ui_set_status() always marks dirty, and an idle
      panel must cost zero LCD traffic. */
   if (memcmp(&g_st, &g_st_prev, sizeof(g_st)) != 0) {
     g_st_prev = g_st;
     ui_set_status(&g_ui, &g_st);
   }
+}
+
+/* ---- MPG pendant: jog emission + observability (MPG, 2026-12-12) ----
+   Drains the EXTI wheel counter, samples the selection dials, emits a jog,
+   and logs on change. EMISSION (owner 2026-12-12): distance = |counts| x
+   multiplier x 0.01 mm — the dial's x1/x10/x100 are "unlikely to be a multiple
+   of the stock 'step' value", so the base is a flat 0.01 mm/count (x1=0.01,
+   x10=0.1, x100=1.0 mm per count). Routed through the motion gate
+   (motion_gate_emit, features/motion_gate) as a JOG intent — the SAME
+   motion_gate_allows lockout the panel's ui_emit_action shim applies, so the
+   two paths never diverge. The gate drops JOG while its alarm is up, and that
+   alarm ORs the physical E-stop
+   pin ("physical E-stop wins") — so NO MPG motion during an alarm or against a
+   held E-stop (owner invariant). Then adapter -> $J=G91 -> RX-ring inject.
+   Feed = last commanded jog feed, fallback the panel's 1000 mm/min. Requires a
+   selected axis AND a non-zero multiplier (else the counts drop — no target).
+   NO PILE-UP (owner bench 2026-12-13, finding 6): each burst is clamped to
+   what the machine can travel in one poll period at the current feed and the
+   excess is DROPPED (mpg_throttle) — stock parity: wheel faster than the
+   steppers never banks counts, and the axes stop almost immediately when the
+   wheel stops. NO page gate (owner 2026-12-14, report #5 item 4): the pendant
+   is an independent input — live on every UI page, even with no offline
+   controller fitted. (The old JOG-only gate masked a draw-layer bug — non-JOG
+   pages full-repainted per wheel step — fixed in ui_panel3018 p_draw.) Hook
+   order per spec 19 §10 phase 3: keys -> MPG -> status -> draw. Integer-only
+   formatting (round-5
+   rule). */
+/* Owner's literal (2026-12-12): the flat mm-per-count base for the pendant's
+   x1/x10/x100 dials. NOT a board_config knob — the owner called it a literal
+   (the dial values are pendant markings, not board wiring). */
+#define MPG_MM_PER_COUNT 0.01f
+#define UI_MPG_MS 100u   /* MPG poll cadence — the selection lines are slow
+                            mechanical contacts; the wheel counter is cumulative
+                            (take_delta never loses an edge), but the no-pile-up
+                            throttle (finding 6) scales with this period, so the
+                            cadence sets the follow rate, not just the log rate */
+static uint32_t g_last_mpg;
+static int g_mpg_axis_last = -99;   /* change-detection mirrors (-99: force
+                                       the first log, showing boot state) */
+static int g_mpg_mult_last = -99;
+
+static void mpg_send_dec(uint32_t v)
+{
+  char b[10];
+  uint8_t n = 0;
+  do { b[n++] = (char)('0' + (v % 10u)); v /= 10u; } while (v);
+  while (n) { uart1_send_byte(b[--n]); }
+}
+
+static void mpg_poll(void)
+{
+  const int32_t d = mpg_gd32_take_delta();
+  int axis = MPG_AXIS_NONE;
+  int mult = 0;
+  mpg_gd32_sample_selection(&axis, &mult);
+
+  /* Emit a jog when there is a real target (axis + multiplier) and motion.
+     NO page gate (owner 2026-12-14, report #5 item 4): the MPG is an
+     independent input and must work on EVERY page — and with no offline
+     controller fitted at all (the UI mode then stays at its boot value). The
+     old JOG-only gate existed because a jog from a non-JOG page full-repainted
+     that page on every WPos change (~80-100 ms of polled SPI blocking the idle
+     hook, >90% of counts lost); that root cause is now fixed at the draw layer
+     (ui_panel3018 p_draw skips the repaint when only WPos moved on a page that
+     does not render position). The delta is drained above regardless, so
+     counts never bank into a burst. */
+  if (d != 0 && (axis == MPG_AXIS_NONE || mult == 0)) {
+    /* No-target log: the wheel turned but no axis and/or multiplier is
+       selected, so there is no jog target to emit — say so on serial (bench
+       diagnosis). (The old "not JOG page" gate is gone — the MPG is live on
+       every page, owner 2026-12-14.) */
+    uart1_send_string("[mpg] gated: d=");
+    { uint32_t mag = (d < 0) ? (uint32_t)(0 - d) : (uint32_t)d; mpg_send_dec(mag); }
+    uart1_send_string(axis == MPG_AXIS_NONE ? " (no axis selected)" :
+                      " (no multiplier)");
+    uart1_send_string("\r\n");
+  }
+  if (d != 0 && axis != MPG_AXIS_NONE && mult != 0) {
+    /* NO PILE-UP (owner bench 2026-12-13, finding 6): the stock pendant drops
+       wheel counts that outrun the machine, so the axes stop almost immediately
+       when the wheel stops. Parity: clamp the burst to what the machine can
+       travel in one poll period at the current feed, and DROP the excess (the
+       delta was already drained above — never bank it). While the wheel turns
+       slower than the cap every count is emitted (exact follow); faster, the
+       machine tracks at the cap and the surplus is discarded — the DRO stays
+       honest (it shows grbl's real WPos) and at most one capped jog is in
+       flight when the wheel stops. */
+    float feed = (g_last_feed > 0.0f) ? g_last_feed : 1000.0f;
+    float cap_mm = (feed / 60.0f) * ((float)UI_MPG_MS / 1000.0f);
+    int32_t emitted = mpg_throttle(d, (float)mult * MPG_MM_PER_COUNT, cap_mm);
+    if (emitted != d) {
+      int32_t dropped = d - emitted;              /* same sign as d */
+      uint32_t mag   = (dropped < 0) ? (uint32_t)(0 - dropped) : (uint32_t)dropped;
+      uart1_send_string("[mpg] throttle: dropped ");
+      mpg_send_dec(mag);
+      uart1_send_string(" counts (machine behind)\r\n");
+    }
+    if (emitted != 0) {
+      ui_action_t a;
+      memset(&a, 0, sizeof(a));
+      a.kind = UI_ACTION_JOG;
+      a.axis = (ui_axis_t)axis;        /* MPG_AXIS_X/Y/Z == UI_AXIS_X/Y/Z */
+      a.sign = (emitted > 0) ? 1 : -1;
+      {
+        int32_t mag = (emitted < 0) ? -emitted : emitted;
+        a.dist_mm = (float)mag * (float)mult * MPG_MM_PER_COUNT;
+      }
+      a.feed_mm_min = feed;
+      /* Direct gate emit — the MPG does NOT touch ui_t (architectural seam fix,
+         owner 2026-12-14). motion_gate_emit applies the SAME motion_gate_allows
+         lockout the panel's ui_emit_action shim uses (g_gate.alarm is kept in
+         sync with the status alarm by refresh_status), then forwards to
+         on_action — the identical adapter -> RX-ring inject path panel jog takes. */
+      motion_gate_emit(&g_gate, &a);
+    }
+  }
+
+  if (d == 0 && axis == g_mpg_axis_last && mult == g_mpg_mult_last) { return; }
+  g_mpg_axis_last = axis;
+  g_mpg_mult_last = mult;
+
+  uart1_send_string("[mpg] d=");
+  {
+    uint32_t mag;
+    if (d < 0) { uart1_send_byte('-'); mag = (uint32_t)(0U - (uint32_t)d); }
+    else       { uart1_send_byte('+'); mag = (uint32_t)d; }
+    mpg_send_dec(mag);
+  }
+  uart1_send_string(" raw=");
+  mpg_send_dec(mpg_gd32_raw_count());
+  uart1_send_string(" axis=");
+  uart1_send_byte((axis >= MPG_AXIS_X && axis <= MPG_AXIS_Z) ? (char)('X' + axis) : '-');
+  uart1_send_string(" mult=x");
+  if (mult == 1)        { uart1_send_byte('1'); }
+  else if (mult == 10)  { uart1_send_string("10"); }
+  else if (mult == 100) { uart1_send_string("100"); }
+  else                  { uart1_send_byte('-'); }
+  uart1_send_string("\r\n");
 }
 
 /* ---- the cooperative clock: serial idle hook (throttled) ----
@@ -215,11 +430,27 @@ static void ui_idle_hook(void *user)
   if (g_ms - g_last_poll < UI_POLL_MS) { return; }
   g_last_poll = g_ms;
 
+  /* Keep PA11 (air-assist / relay) tracking the live spindle + coolant state.
+     spindle_set_state already updates it on M3/M4/M5; this periodic refresh is
+     the safety net for abort/reset (mc_reset -> spindle_stop) + coolant changes. */
+  air_assist_gd32_update();
+
+#if BOARD_KEY_BEEP
+  beep_service();                         /* key-press audio pulse (non-blocking) */
+#endif
+
   ui_gd32_poll_keys(&g_ui);               /* ADC keypad -> events (held-repeat suppressed) */
 
   if (g_ms - g_last_tick >= UI_TICK_MS) {
     g_last_tick = g_ms;
     ui_tick(&g_ui);                       /* splash beats etc. (never forces a redraw) */
+  }
+
+  /* MPG pendant (jog emission + observability — see mpg_poll). Phase 3 order
+     (spec 19 §10): keys -> MPG -> status -> draw. */
+  if (g_ms - g_last_mpg >= UI_MPG_MS) {
+    g_last_mpg = g_ms;
+    mpg_poll();
   }
 
   if (g_ms - g_last_status >= UI_STATUS_MS) {
@@ -241,16 +472,49 @@ static void ui_idle_hook(void *user)
       while (n) { uart1_send_byte(b[--n]); }
     }
     uart1_send_string(" st=");
-    {
-      /* grbl state as two hex digits (low nibble first is fine for a log). */
-      static const char hx[] = "0123456789ABCDEF";
-      uint8_t v = sys.state;
-      uart1_send_byte(hx[(v >> 4) & 0x0F]);
-      uart1_send_byte(hx[v & 0x0F]);
-    }
+    uart1_send_byte(k_hex[(sys.state >> 4) & 0x0F]);
+    uart1_send_byte(k_hex[sys.state & 0x0F]);
+    /* Alarm forensics (owner bench 2026-12-13, finding 4): es = physical E-stop
+       pin (1 = held/pressed), lim = limit pins (bit0/1/2 = X/Y/Z), alm = pending
+       grbl alarm flags. The UI alarm = (st has STATE_ALARM) OR (es=1); with these
+       three fields the 1 Hz line alone decides which side holds an alarm. */
+    uart1_send_string(" es=");
+    uart1_send_byte(p_estop_pressed() ? '1' : '0');
+    uart1_send_string(" lim=");
+    uart1_send_byte((char)('0' + (char)p_limit_mask()));
+    uart1_send_string(" alm=");
+    uart1_send_byte(k_hex[(sys_rt_exec_alarm >> 4) & 0x0F]);
+    uart1_send_byte(k_hex[sys_rt_exec_alarm & 0x0F]);
     uart1_send_string("\r\n");
   }
 }
+
+#if BOARD_KEY_BEEP
+/* ---- Key-press audio beep (owner note 2026-12-12) — spec 19 §11 ----
+   The stock firmware beeps ~600 ms on every keypress. The panel speaker is
+   PA13 (transistor-gated, spec 18 §1.1), driven as a plain GPIO level pulse.
+   NON-BLOCKING: on_key() only raises g_beep_until_ms; the idle hook (which
+   runs at the UI_POLL_MS cadence) drives the speaker level from the g_ms
+   clock. No busy-wait, so the UI / motion loop never stalls. Polarity is
+   active-high (the speaker transistor's base drive); flip BEEP_ACTIVE if the
+   bench shows a resting-low speaker. */
+static uint32_t g_beep_until_ms;
+
+static void beep_trigger(void) { g_beep_until_ms = g_ms + BOARD_KEY_BEEP_MS; }
+
+static void beep_service(void)
+{
+  static bool beep_init_done;
+  if (!beep_init_done) {
+    beep_init_done = true;
+    gpio_clock_enable((gpio_port_t)BOARD_BEEP_PORT);
+    gpio_write((gpio_port_t)BOARD_BEEP_PORT, (uint32_t)BOARD_BEEP_PIN, false); /* idle low before the mode switch (no glitch) */
+    gpio_configure((gpio_port_t)BOARD_BEEP_PORT, (uint32_t)BOARD_BEEP_PIN, GPIO_MODE_OUTPUT_PP);
+  }
+  gpio_write((gpio_port_t)BOARD_BEEP_PORT, (uint32_t)BOARD_BEEP_PIN,
+             (g_ms < g_beep_until_ms));
+}
+#endif
 
 /* ---- key logger (bench observability; same style as uitest) ---- */
 static void on_key(void *user, key_id_t key)
@@ -266,6 +530,26 @@ static void on_key(void *user, key_id_t key)
      index anyway: names[KEY_NONE] is NULL. */
   uart1_send_string((key >= KEY_BACK && key <= KEY_Y_PLUS) ? names[key] : "?");
   uart1_send_string("\r\n");
+
+#if BOARD_KEY_BEEP
+  /* Key-press audio beep (owner note 2026-12-12; stock fw beeps ~600 ms per
+     keypress). Trigger the non-blocking pulse here — on_key runs on the poll
+     edge, and the idle hook drives the speaker level from g_ms. */
+  beep_trigger();
+#endif
+
+  /* Alarm-gating hint (bench observability, 2026-12-12): axis jog keys pressed
+     while status.alarm is up are dropped by ui_emit_action (round-4c safety
+     model) — in the serial trace that shows up as a [key] line with NO
+     following [act] line. Say so explicitly so the trace is self-explanatory:
+     the machine starts UNLOCKED (BOARD_UNLOCK_ON_BOOT, owner 2026-12-12), so on
+     a fresh boot this branch only fires if an E-stop / limit / homing fault puts
+     the machine into STATE_ALARM — it is no longer the normal post-boot state.
+     KEY_Z_MINUS..KEY_Y_PLUS is the contiguous axis-key block (same enum-range
+     pattern as the names[] guard above). */
+  if (g_ui.status.alarm && key >= KEY_Z_MINUS && key <= KEY_Y_PLUS) {
+    uart1_send_string("[act] jog dropped: alarm up - clear first (panel Unlock/Home, or host $X/$H)\r\n");
+  }
 }
 
 /* ---- action sink: every ui_action_t the UI emits lands here ----
@@ -276,6 +560,55 @@ static void on_key(void *user, key_id_t key)
 static void on_action(void *user, const ui_action_t *a)
 {
   (void)user;
+
+  /* Home ($H) drives the axes to their limits — REAL motion. Physical E-stop
+     wins (owner invariant, 2026-12-12): with the E-stop pin held, drop it — no
+     motion against a depressed E-stop. HOME is NOT alarm-gated in ui.c (it IS
+     the homing-lock recovery), so this explicit pin check is its gate. */
+  if (a->kind == UI_ACTION_HOME && p_estop_pressed()) {
+    uart1_send_string("[act] home dropped: E-stop held\r\n");
+    return;
+  }
+
+  /* Unlock diagnostics (owner bench 2026-12-13, finding 4): the alarm banner's
+     OK now maps to UNLOCK ($X — grbl 1.1h's real alarm-lock release, system.c
+     case 'X': ALARM -> IDLE; RT reset provably cannot clear it — the reset loop
+     preserves sys.state across aborts and protocol_main_loop re-latches). Log
+     the full alarm picture at unlock time so the bench trace is decisive about
+     why an alarm was — or was not — up: the UI alarm is (grbl STATE_ALARM) OR
+     (physical E-stop pin); if $X "does nothing", one of those two holds it. */
+  if (a->kind == UI_ACTION_UNLOCK) {
+    uart1_send_string("[act] unlock: st=");
+    uart1_send_byte(k_hex[(sys.state >> 4) & 0x0F]);
+    uart1_send_byte(k_hex[sys.state & 0x0F]);
+    uart1_send_string(" alm=");
+    uart1_send_byte(k_hex[(sys_rt_exec_alarm >> 4) & 0x0F]);
+    uart1_send_byte(k_hex[sys_rt_exec_alarm & 0x0F]);
+    uart1_send_string(" es=");
+    uart1_send_byte(p_estop_pressed() ? '1' : '0');
+    uart1_send_string(" lim=");
+    uart1_send_byte((char)('0' + (char)p_limit_mask()));
+    uart1_send_string("\r\n");
+  }
+
+  /* Homing snapshot (owner bench 2026-12-13, finding 2 — the Y limit never
+     triggered during $H and the platform crashed): log $23 + the live limit
+     mask + grbl state the moment $H is commanded. The idle hook does NOT run
+     during grbl's synchronous homing loop, so this pre-injection snapshot
+     plus the post-homing [lim] edge log bracket the event: if the Y bit never
+     changes across a $H, the Y switch/signal never fired — and $23 says which
+     way Y was told to seek. */
+  if (a->kind == UI_ACTION_GCODE && a->gcode != NULL &&
+      strcmp(a->gcode, "$H") == 0) {
+    uart1_send_string("[home] $23=");
+    uart1_send_byte((char)('0' + (char)(settings.homing_dir_mask & 0x07u)));
+    uart1_send_string(" lim=");
+    uart1_send_byte((char)('0' + (char)p_limit_mask()));
+    uart1_send_string(" st=");
+    uart1_send_byte(k_hex[(sys.state >> 4) & 0x0F]);
+    uart1_send_byte(k_hex[sys.state & 0x0F]);
+    uart1_send_string("\r\n");
+  }
 
   /* Commanded-state tracking for the status snapshot (see header note). */
   if (a->kind == UI_ACTION_SPINDLE) {
@@ -343,6 +676,17 @@ void ui_machine_gd32_start(void)
   ui_gd32_set_key_logger(on_key, NULL);
   ui_gd32_init(&g_ui, on_action, NULL);   /* LCD + keypad up; first screen painted */
 
+  /* Motion gate (features/motion_gate): the MPG's direct emit path. Same sink
+     the UI uses (on_action), so pendant jog and panel jog land on the identical
+     adapter -> RX-ring inject path under the identical alarm lockout. alarm is
+     synced by refresh_status() below (and every status poll after). */
+  motion_gate_init(&g_gate, on_action, NULL);
+
+#if BOARD_KEY_BEEP
+  /* Init the speaker GPIO + idle it low (beep_service sets the level each poll). */
+  beep_service();
+#endif
+
   /* Seed the status snapshot once so the first draw has live data (state,
      pins, positions, override). refresh_status pushes + marks dirty. */
   refresh_status();
@@ -351,4 +695,15 @@ void ui_machine_gd32_start(void)
   serial_set_idle_hook(ui_idle_hook, NULL);
 
   uart1_send_string("[ui] machine glue up: panel -> grbl adapter (alarm-gated; lines via RX-ring inject)\r\n");
+
+  /* Probe-pin + invert-flag boot diagnostic (report #5 follow-up, 2026-12-14):
+     board_heal_probe_invert() forces $6=1 for this board's resting-LOW probe
+     opto; this line proves it took and shows the raw rest level, so a bench
+     capture is decisive. Expect "$6=1 PB3=0". PB3=1 at rest = probe input open
+     /disconnected (hardware), not a settings fault; $6=0 = the heal did not run. */
+  uart1_send_string("[probe] PB3=");
+  uart1_send_byte(p_probe_level() ? '1' : '0');
+  uart1_send_string(" $6=");
+  uart1_send_byte((settings.flags & BITFLAG_INVERT_PROBE_PIN) ? '1' : '0');
+  uart1_send_string(" (expect $6=1; PB3=0 at rest)\r\n");
 }

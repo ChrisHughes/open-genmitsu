@@ -55,9 +55,18 @@ GRBL_CORE_OBJS := $(addprefix build/size/,$(addsuffix .o,$(GRBL_CORE_PORTABLE) $
 # force-included into every grbl TU so grbl's AVR cpu_map.h (hard-wired to
 # CPU_MAP_ATMEGA328P in the unmodifiable config.h) is suppressed (ledger A18).
 BOARD_DIR := hal/board/3018_prover_v2
+
+# Board-variant defines — the build-permutation knob (see
+# .github/workflows/firmware.yml). Injected into EVERY firmware compile so
+# board_config.h sees one consistent value across all TUs; empty = the stock
+# build. Example (the relay-board air-assist mod):
+#   make firmware FW_BUILD=build/relay \
+#     FW_VARIANT_FLAGS=-DBOARD_AIR_ASSIST_RELAY_REVERSE=1
+FW_VARIANT_FLAGS ?=
+
 ARM_FLAGS := -mcpu=cortex-m3 -mthumb -Os -std=gnu11 \
              -Ihal/gd32f103/avr_compat -Ihal/gd32f103 -I$(BOARD_DIR) -Igrbl/grbl \
-             -include cpu_map_gd32.h
+             -include cpu_map_gd32.h $(FW_VARIANT_FLAGS)
 
 # Diagnostic build flags — empty in release, so release objects are byte-identical.
 #   FW_RT_FLAG : -DDBG_RATE_TRACE for the port surface (serial/stepper) — the
@@ -141,6 +150,16 @@ build/test_estop_gd32: test/host/test_estop_gd32.c hal/gd32f103/estop_gd32.c \
 	  -include hal/gd32f103/cpu_map_gd32.h \
 	  -o $@ test/host/test_estop_gd32.c hal/gd32f103/estop_gd32.c -lm
 
+# MPG pendant decode core (features/mpg) — pure quadrature + selection-dial
+# decode; host-testable with no hardware/register stubs (MPG discovery,
+# 2026-12-12). The GD32 glue (mpg_gd32.c) is NOT host-compiled here: its ISR
+# body is Cortex-M-gated and its register programming mirrors the already-
+# tested estop pattern; the decode logic it calls lives in features/mpg.
+build/test_mpg: test/host/test_mpg.c features/mpg/mpg.c features/mpg/mpg.h
+	@mkdir -p build
+	$(CC_HOST) -std=c11 -Wall -Wextra -Werror -O2 -g -Ifeatures/mpg \
+	  -o $@ test/host/test_mpg.c features/mpg/mpg.c
+
 # GD32 settings/EEPROM persistence (M2(c), spec 08 §4). Compiles the REAL
 # eeprom_gd32.c (grbl eeprom byte API over a page-buffered flash mirror) against
 # stubbed flash_gd32 functions backed by a RAM model of the 1 KB settings page;
@@ -212,11 +231,12 @@ build/test_keypad: features/keypad.c features/keypad.h \
 # they run on the host against recording mocks: mode transitions, the DRO
 # keymap's action emissions, menu/prepare/settings navigation, status-bar/DRO.
 build/test_ui: features/ui/ui_types.h features/ui/ui.h features/ui/ui.c \
+               features/motion_gate/motion_gate.h features/motion_gate/motion_gate.c \
                features/ui_panel3018/ui_panel3018.h features/ui_panel3018/ui_panel3018.c \
                test/host/test_ui.c
 	@mkdir -p build
-	$(CC_HOST) -std=c11 -Wall -Wextra -Werror -O2 -g -Ifeatures -Ifeatures/ui -Ifeatures/ui_panel3018 \
-	  -o $@ test/host/test_ui.c features/ui/ui.c features/ui_panel3018/ui_panel3018.c
+	$(CC_HOST) -std=c11 -Wall -Wextra -Werror -O2 -g -Ifeatures -Ifeatures/ui -Ifeatures/ui_panel3018 -Ifeatures/motion_gate \
+	  -o $@ test/host/test_ui.c features/ui/ui.c features/motion_gate/motion_gate.c features/ui_panel3018/ui_panel3018.c
 
 # Panel UI <-> grbl adapter (panel milestone). Pure functions by design: the
 # REAL ui_adapter.c compiles standalone (no grbl, no hardware); covers every
@@ -228,7 +248,17 @@ build/test_ui_adapter: features/ui_adapter/ui_adapter.h features/ui_adapter/ui_a
 	$(CC_HOST) -std=c11 -Wall -Wextra -Werror -O2 -g -Ifeatures -Ifeatures/ui -Ifeatures/ui_adapter \
 	  -o $@ test/host/test_ui_adapter.c features/ui_adapter/ui_adapter.c
 
-test: build/test_air_assist build/test_gpio_pure build/test_cpu_map build/test_stepper_gd32 build/test_spindle_gd32 build/test_serial_gd32 build/test_eeprom_gd32 build/test_board_defaults build/test_estop_gd32 build/test_sd_fat build/test_sd_crc build/test_st7735 build/test_st7735_text build/test_keypad build/test_ui build/test_ui_adapter
+# Motion-permission gate (architectural seam fix, owner 2026-12-14). Pure
+# functions: the REAL motion_gate.c compiles standalone (no grbl, no hardware);
+# covers the alarm-lockout policy (motion intents dropped while the lockout is
+# up, recovery/non-motion pass), the gated emit, and null safety - the single
+# source of truth shared by ui_emit_action + the MPG.
+build/test_motion_gate: features/motion_gate/motion_gate.h features/motion_gate/motion_gate.c \
+                        test/host/test_motion_gate.c
+	@mkdir -p build
+	$(CC_HOST) -std=c11 -Wall -Wextra -Werror -O2 -g -Ifeatures -Ifeatures/ui -Ifeatures/motion_gate \
+	  -o $@ test/host/test_motion_gate.c features/motion_gate/motion_gate.c
+test: build/test_air_assist build/test_gpio_pure build/test_cpu_map build/test_stepper_gd32 build/test_spindle_gd32 build/test_serial_gd32 build/test_eeprom_gd32 build/test_board_defaults build/test_estop_gd32 build/test_mpg build/test_sd_fat build/test_sd_crc build/test_st7735 build/test_st7735_text build/test_keypad build/test_ui build/test_ui_adapter build/test_motion_gate
 	@echo "== running host unit tests =="
 	@./build/test_air_assist
 	@./build/test_gpio_pure
@@ -239,6 +269,7 @@ test: build/test_air_assist build/test_gpio_pure build/test_cpu_map build/test_s
 	@./build/test_eeprom_gd32
 	@./build/test_board_defaults
 	@./build/test_estop_gd32
+	@./build/test_mpg
 	@./build/test_sd_fat
 	@./build/test_sd_crc
 	@./build/test_st7735
@@ -246,6 +277,7 @@ test: build/test_air_assist build/test_gpio_pure build/test_cpu_map build/test_s
 	@./build/test_keypad
 	@./build/test_ui
 	@./build/test_ui_adapter
+	@./build/test_motion_gate
 
 # ---- ARM core size probe (compile-only; validates the lean budget) ----
 build/size/%.o: grbl/grbl/%.c $(GRBL_HDRS) $(HAL_HDRS)
@@ -523,7 +555,7 @@ paneltest: $(PANELTEST_BUILD)/firmware.elf
 UITEST_BUILD := build/uitest
 UITEST_FLAGS := -mcpu=cortex-m3 -mthumb -Os -std=gnu11 -g \
                 -Ihal/gd32f103 -I$(BOARD_DIR) -Idrivers/st7735 \
-                -Ifeatures -Ifeatures/ui -Ifeatures/ui_panel3018
+                -Ifeatures -Ifeatures/ui -Ifeatures/ui_panel3018 -Ifeatures/motion_gate
 UITEST_SRCS  := hal/gd32f103/startup_gd32f103.s \
                 hal/gd32f103/system_gd32f103.c \
                 hal/gd32f103/uart_gd32f103.c \
@@ -538,6 +570,7 @@ UITEST_SRCS  := hal/gd32f103/startup_gd32f103.s \
                 drivers/st7735/st7735_text.c \
                 features/keypad.c \
                 features/ui/ui.c \
+                features/motion_gate/motion_gate.c \
                 features/ui_panel3018/ui_panel3018.c \
                 test/uitest_main.c
 
@@ -553,6 +586,43 @@ uitest: $(UITEST_BUILD)/firmware.elf
 	@echo "== offline-panel UI bench test firmware =="
 	@echo "  artifact: $(UITEST_BUILD)/firmware.bin  (drop on SD as firmware.bin)"
 	@sz=$$(stat -f%z $(UITEST_BUILD)/firmware.bin 2>/dev/null || echo 0); \
+	echo "  size: $$sz B / $(SLOT_BYTES) B slot"; \
+	if [ "$$sz" -le "$(SLOT_BYTES)" ]; then echo "  FITS app slot"; else echo "  OVER BUDGET"; fi
+
+# ---- MPG pendant pin-spike bench image (MPG discovery, 2026-12-12) ----
+# Observes BOTH pendant-dial hypotheses at once on the real board: a digital
+# scan of the six "mystery" masks of the stock jog scanner FUN_080121D6
+# (PC13/PC14/PC15 + PB4/PB5/PA12 — spec 04 §2, dirty-agent Q24) plus PA0/PA1
+# quadrature, and an ADC scan of every ADC-capable pin not needed elsewhere
+# (ch2..ch9 = PA2..PA7 step/dir, PB0 key ladder, PB1). Turn the pendant dials
+# and watch which lines move; combine with the owner's DB-15 continuity matrix
+# for the complete wiring map (no PCB tracing). NO motion: inputs/analog only,
+# no grbl, no stepper/enable init. Drop build/mpgtest/firmware.bin on the SD
+# as firmware.bin.
+.PHONY: mpgtest
+MPGTEST_BUILD := build/mpgtest
+MPGTEST_FLAGS := -mcpu=cortex-m3 -mthumb -Os -std=gnu11 -g \
+                -Ihal/gd32f103 -I$(BOARD_DIR)
+MPGTEST_SRCS  := hal/gd32f103/startup_gd32f103.s \
+                hal/gd32f103/system_gd32f103.c \
+                hal/gd32f103/uart_gd32f103.c \
+                hal/gd32f103/gpio_gd32f103.c \
+                hal/gd32f103/adc_gd32.c \
+                hal/gd32f103/syscalls_gd32.c \
+                test/mpgtest_main.c
+
+$(MPGTEST_BUILD)/firmware.elf: $(MPGTEST_SRCS) $(BANNER_LDS) $(HAL_HDRS) $(BOARD_HDRS)
+	@mkdir -p $(MPGTEST_BUILD)
+	$(CC_ARM) $(MPGTEST_FLAGS) -T$(BANNER_LDS) $(MPGTEST_SRCS) \
+	  --specs=nano.specs -Wl,--gc-sections -Wl,-Map,$(MPGTEST_BUILD)/firmware.map \
+	  -Wl,--print-memory-usage -o $@
+	$(OBJCOPY_ARM) -O binary $@ $(MPGTEST_BUILD)/firmware.bin
+	$(SZ_ARM) $@
+
+mpgtest: $(MPGTEST_BUILD)/firmware.elf
+	@echo "== MPG pendant pin-spike bench image =="
+	@echo "  artifact: $(MPGTEST_BUILD)/firmware.bin  (drop on SD as firmware.bin)"
+	@sz=$$(stat -f%z $(MPGTEST_BUILD)/firmware.bin 2>/dev/null || echo 0); \
 	echo "  size: $$sz B / $(SLOT_BYTES) B slot"; \
 	if [ "$$sz" -le "$(SLOT_BYTES)" ]; then echo "  FITS app slot"; else echo "  OVER BUDGET"; fi
 
@@ -582,13 +652,32 @@ PORT_FW_OBJS := $(FW_BUILD)/startup_gd32f103.o $(FW_BUILD)/system_gd32f103.o \
 # Panel UI objects (panel milestone) — defined here because FW_OBJS expands
 # immediately (:=); the compile rules live down with the firmware section.
 UI_FW_OBJS := $(FW_BUILD)/ui.o $(FW_BUILD)/ui_panel3018.o $(FW_BUILD)/keypad.o \
-              $(FW_BUILD)/ui_adapter.o \
+              $(FW_BUILD)/ui_adapter.o $(FW_BUILD)/motion_gate.o \
               $(FW_BUILD)/ui_gd32.o $(FW_BUILD)/lcd_gd32.o $(FW_BUILD)/adc_gd32.o \
               $(FW_BUILD)/spi_gd32.o $(FW_BUILD)/st7735.o $(FW_BUILD)/st7735_text.o \
               $(FW_BUILD)/ui_machine_gd32.o
+# MPG pendant (MPG discovery, 2026-12-12): the pure decode core
+# (features/mpg — pin-free, no grbl, same discipline as features/ui_adapter)
+# + the GD32 EXTI1 glue (port-layer flags, no grbl force-include: it touches
+# only gd32f103.h registers + gpio + the core; every board fact comes from
+# board_config.h — spec 10 §4c HAL strategy, owner 2026-12-12).
+MPG_FW_OBJS := $(FW_BUILD)/mpg.o $(FW_BUILD)/mpg_gd32.o
 FW_OBJS := $(PORT_FW_OBJS) $(SURFACE_FW_OBJS) $(FW_BUILD)/main_gd32.o \
            $(FW_BUILD)/eeprom_gd32.o \
-           $(FW_BUILD)/board_defaults.o $(GRBL_FW_OBJS) $(UI_FW_OBJS)
+           $(FW_BUILD)/board_defaults.o $(FW_BUILD)/air_assist.o $(FW_BUILD)/air_assist_gd32.o \
+           $(GRBL_FW_OBJS) $(UI_FW_OBJS) $(MPG_FW_OBJS)
+
+# MPG compile rules (port-layer flags: no grbl, no cpu_map force-include —
+# same group as the boot/uart/gpio layer).
+$(FW_BUILD)/mpg.o: features/mpg/mpg.c features/mpg/mpg.h
+	@mkdir -p $(FW_BUILD)
+	$(CC_ARM) -mcpu=cortex-m3 -mthumb -Os -std=gnu11 -g -Ifeatures/mpg -c $< -o $@
+
+$(FW_BUILD)/mpg_gd32.o: hal/gd32f103/mpg_gd32.c hal/gd32f103/mpg_gd32.h \
+                        features/mpg/mpg.h $(HAL_HDRS) $(BOARD_HDRS)
+	@mkdir -p $(FW_BUILD)
+	$(CC_ARM) -mcpu=cortex-m3 -mthumb -Os -std=gnu11 -g \
+	  -Ihal/gd32f103 -I$(BOARD_DIR) -Ifeatures/mpg -c $< -o $@
 
 # grbl core: grbl headers + cpu_map_gd32.h force-include (as the `size` probe).
 $(GRBL_FW_OBJS): $(FW_BUILD)/%.o: grbl/grbl/%.c $(GRBL_HDRS) $(HAL_HDRS) $(BOARD_HDRS)
@@ -639,6 +728,23 @@ $(FW_BUILD)/board_defaults.o: $(BOARD_DIR)/board_defaults.c $(GRBL_HDRS) $(HAL_H
 	@mkdir -p $(FW_BUILD)
 	$(CC_ARM) $(ARM_FLAGS) -c $< -o $@
 
+# air_assist_gd32.c: binds the hardware-agnostic air_assist feature matrix to the
+# board's PA11 output (default = LASER / air-assist; RELAY_FWD_REV opt-in). Needs
+# grbl headers (spindle_get_state / coolant_get_state / SPINDLE_STATE_* /
+# COOLANT_STATE_*, via the cpu_map force-include) + features/ (air_assist.h).
+$(FW_BUILD)/air_assist_gd32.o: hal/gd32f103/air_assist_gd32.c hal/gd32f103/air_assist_gd32.h \
+                               features/air_assist.h $(GRBL_HDRS) $(HAL_HDRS) $(BOARD_HDRS)
+	@mkdir -p $(FW_BUILD)
+	$(CC_ARM) $(ARM_FLAGS) -Ifeatures -c $< -o $@
+
+# features/air_assist.c: the hardware-agnostic air-assist output matrix (pure
+# compute + injected write fn; host-tested by test_air_assist). No grbl, no board
+# pins — port-layer flags, same discipline as features/mpg. Linked so
+# air_assist_gd32 (the PA11 binding) can call air_assist_apply.
+$(FW_BUILD)/air_assist.o: features/air_assist.c features/air_assist.h
+	@mkdir -p $(FW_BUILD)
+	$(CC_ARM) -mcpu=cortex-m3 -mthumb -Os -std=gnu11 -g -Ifeatures -c $< -o $@
+
 # ---- panel UI objects (panel milestone: the firmware image IS the panel console) ----
 # Two flag groups, mirroring the per-image compile probes:
 #   - UI core + board panel + keypad + LCD/SPI/ADC drivers + st7735 + the
@@ -651,8 +757,8 @@ $(FW_BUILD)/board_defaults.o: $(BOARD_DIR)/board_defaults.c $(GRBL_HDRS) $(HAL_H
 # glue reports sd_inserted = false (the uitest harness keeps the real probe).
 UI_FLAGS := -mcpu=cortex-m3 -mthumb -Os -std=gnu11 -g \
             -Ihal/gd32f103 -I$(BOARD_DIR) -Idrivers/st7735 \
-            -Ifeatures -Ifeatures/ui -Ifeatures/ui_panel3018 -Ifeatures/ui_adapter
-UI_MACHINE_FLAGS := $(ARM_FLAGS) -Ifeatures -Ifeatures/ui -Ifeatures/ui_adapter
+            -Ifeatures -Ifeatures/ui -Ifeatures/ui_panel3018 -Ifeatures/ui_adapter -Ifeatures/motion_gate
+UI_MACHINE_FLAGS := $(ARM_FLAGS) -Ifeatures -Ifeatures/ui -Ifeatures/ui_adapter -Ifeatures/mpg -Ifeatures/motion_gate
 # (UI_FW_OBJS is defined up with the other FW object lists — FW_OBJS expands
 #  immediately, so the list must exist before it.)
 
@@ -660,7 +766,7 @@ UI_CORE_SRCS := features/ui/ui.c features/ui_panel3018/ui_panel3018.c features/k
                 features/ui_adapter/ui_adapter.c hal/gd32f103/ui_gd32.c \
                 hal/gd32f103/lcd_gd32.c hal/gd32f103/adc_gd32.c hal/gd32f103/spi_gd32.c \
                 drivers/st7735/st7735.c drivers/st7735/st7735_text.c
-UI_DEPS := $(UI_CORE_SRCS) $(HAL_HDRS) $(BOARD_HDRS)
+UI_DEPS := $(UI_CORE_SRCS) $(HAL_HDRS) $(BOARD_HDRS) features/motion_gate/motion_gate.h
 
 # One explicit rule per object (house style; no vpath trickery). All share
 # UI_FLAGS; only ui_machine_gd32.o below uses the grbl flag group.
@@ -677,6 +783,11 @@ $(FW_BUILD)/keypad.o: features/keypad.c $(UI_DEPS)
 	$(CC_ARM) $(UI_FLAGS) -c $< -o $@
 
 $(FW_BUILD)/ui_adapter.o: features/ui_adapter/ui_adapter.c $(UI_DEPS)
+	@mkdir -p $(FW_BUILD)
+	$(CC_ARM) $(UI_FLAGS) -c $< -o $@
+
+$(FW_BUILD)/motion_gate.o: features/motion_gate/motion_gate.c features/motion_gate/motion_gate.h \
+                           features/ui/ui_types.h
 	@mkdir -p $(FW_BUILD)
 	$(CC_ARM) $(UI_FLAGS) -c $< -o $@
 
@@ -705,7 +816,8 @@ $(FW_BUILD)/st7735_text.o: drivers/st7735/st7735_text.c $(UI_DEPS)
 	$(CC_ARM) $(UI_FLAGS) -c $< -o $@
 
 $(FW_BUILD)/ui_machine_gd32.o: hal/gd32f103/ui_machine_gd32.c $(GRBL_HDRS) $(HAL_HDRS) $(BOARD_HDRS) \
-                               features/ui/ui.h features/ui_adapter/ui_adapter.h
+                               features/ui/ui.h features/ui_adapter/ui_adapter.h \
+                               features/motion_gate/motion_gate.h
 	@mkdir -p $(FW_BUILD)
 	$(CC_ARM) $(UI_MACHINE_FLAGS) -c $< -o $@
 
@@ -719,7 +831,7 @@ $(FW_BUILD)/firmware.elf: $(FW_OBJS) $(FW_LDS)
 	  -Wl,--gc-sections -Wl,-Map,$(FW_BUILD)/firmware.map -Wl,--print-memory-usage -o $@
 	$(OBJCOPY_ARM) -O binary $@ $(FW_BUILD)/firmware.bin
 	$(SZ_ARM) $@
-	@sz=$$(stat -f%z $(FW_BUILD)/firmware.bin 2>/dev/null || echo 0); \
+	@sz=$$(wc -c < $(FW_BUILD)/firmware.bin 2>/dev/null | tr -dc '0-9'); \
 	echo "  size: $$sz B / $(SLOT_BYTES) B slot"; \
 	if [ "$$sz" -le "$(SLOT_BYTES)" ]; then echo "  FITS app slot"; else echo "  OVER BUDGET"; exit 1; fi
 	@python3 -c "import struct,sys; d=open('$(FW_BUILD)/firmware.bin','rb').read(); sp,r=struct.unpack_from('<II',d,0); ok=(0x20000000<=sp<=0x20005000) and (sp&0x2FFE0000)==0x20000000 and (r>>24)==0x08 and (r&1)==1 and 0x08006800<=(r&~1)<0x08006800+len(d) and len(d)<=$(SLOT_BYTES) and 0x08006800+len(d)<=0x0801E000; print('  vendor-bootloader constraints (SP in SRAM, reset 0x08+thumb, in-slot, <= slot, clear of settings page):', 'OK' if ok else 'FAIL'); sys.exit(0 if ok else 1)"
@@ -741,7 +853,7 @@ FWDBG_BUILD := build/firmware_dbg
 # overrides the SURFACE pattern rule; identical to it when FW_DBG_FLAG is empty.
 $(FW_BUILD)/main_gd32.o: hal/gd32f103/main_gd32.c $(GRBL_HDRS) $(HAL_HDRS) $(BOARD_HDRS)
 	@mkdir -p $(FW_BUILD)
-	$(CC_ARM) $(ARM_FLAGS) $(FW_DBG_FLAG) -c $< -o $@
+	$(CC_ARM) $(ARM_FLAGS) $(FW_DBG_FLAG) -Ifeatures/mpg -c $< -o $@
 
 .PHONY: firmware_dbg
 firmware_dbg:

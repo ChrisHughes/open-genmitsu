@@ -73,8 +73,20 @@ void adc_gd32_key_init(void)
   ADC0_CTL1 = ADC_CTL1_ADCON | ADC_CTL1_ETSRC_SW;    /* single + SW trigger  */
 }
 
-uint32_t adc_gd32_key_read(void)
+uint32_t adc_gd32_read_ch(uint8_t ch)
 {
+  if (ch > 9u) {
+    return 0xFFFFFFFFu;   /* no such channel on this part (PC0-5 phantom on LQFP48) */
+  }
+
+  /* Reprogram the routine for this channel: RSQ0 slot 0 = `ch`, max sample
+     time for `ch` (high-impedance sources). Safe between conversions (the
+     caller always reads after a completed one, so no conversion is in
+     flight when RSQ2/SAMPT1 are rewritten). */
+  ADC0_RSQ2 = (uint32_t)ch & 0x1FUL;             /* RSQ0[4:0] = channel    */
+  ADC0_SAMPT1 = (ADC0_SAMPT1 & ~ADC_SAMPT1_MASK(ch))
+              |  ADC_SAMPT1_SPT(ch);             /* 239.5 cycles           */
+
   /* Start one routine conversion (SWRCST; ETSRC=111 selects it as the source). */
   ADC0_CTL1 |= ADC_CTL1_SWRCST;
 
@@ -93,4 +105,9 @@ uint32_t adc_gd32_key_read(void)
   for (volatile int i = 0; i < 8; i++) { }
 
   return ADC0_RDATA & 0xFFFUL;   /* 12-bit, LSB-aligned (DAL=0) */
+}
+
+uint32_t adc_gd32_key_read(void)
+{
+  return adc_gd32_read_ch(KEY_CH);
 }

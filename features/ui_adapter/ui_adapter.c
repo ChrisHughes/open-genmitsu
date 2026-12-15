@@ -195,6 +195,37 @@ ui_adapter_emit_t ui_adapter_format_action(const ui_action_t *action,
     return s.ok ? UI_ADAPTER_EMIT_LINE : UI_ADAPTER_EMIT_NONE;
   }
 
+  case UI_ACTION_UNLOCK: {
+    /* RECOVERY (owner 2026-12-12): clear grbl's alarm lock — host-$X parity,
+       emitted as a normal line so grbl's parser/lockout applies unchanged.
+       $X is verified present in grbl 1.1h (system.c case 'X': ALARM -> IDLE,
+       "Disable alarm lock"); RT reset is NOT an unlock — grbl's reset loop
+       preserves sys.state and protocol_main_loop re-latches STATE_ALARM
+       (owner bench 2026-12-13, finding 4).
+       This is the one motion-adjacent command that MUST pass ui_emit_action's
+       alarm gate: it IS the recovery path (ui.c gates only JOG/SPINDLE/GCODE).
+       SAFETY (owner's invariant): unlocking grbl does NOT enable panel motion
+       while a physical E-stop is held — ui_adapter_status_update ORs the E-stop
+       pin into status.alarm ("physical E-stop wins"), so the gate keeps dropping
+       JOG (and any future MPG intent) until the pin releases. No software
+       override of a physical safety switch. */
+    sb_t s; sb_init(&s, buf, cap);
+    sb_add(&s, "$X");
+    return s.ok ? UI_ADAPTER_EMIT_LINE : UI_ADAPTER_EMIT_NONE;
+  }
+
+  case UI_ACTION_HOME: {
+    /* RECOVERY/op (owner 2026-12-12): homing cycle — host-$H parity. Drives the
+       axes to their limit switches (establishes machine position; clears the
+       homing-init lock). NOT alarm-gated in ui.c (it IS the homing-lock
+       recovery, like UNLOCK); the glue additionally drops it while the physical
+       E-stop pin is held — no motion against a depressed E-stop (owner
+       invariant). Real motion: bench-gated per the bring-up ledger. */
+    sb_t s; sb_init(&s, buf, cap);
+    sb_add(&s, "$H");
+    return s.ok ? UI_ADAPTER_EMIT_LINE : UI_ADAPTER_EMIT_NONE;
+  }
+
   case UI_ACTION_NONE:
   default:
     return UI_ADAPTER_EMIT_NONE;
@@ -259,5 +290,7 @@ void ui_adapter_status_update(ui_status_t *status,
   status->spindle_on   = machine->spindle_on;
   status->override_pct = machine->override_pct;
   status->limit_pins   = (uint8_t)(machine->limit_mask & 0x07u);
+  status->estop_pressed = machine->estop_pressed;
   status->sd_inserted  = machine->sd_inserted;
+  status->homed        = machine->homed;
 }

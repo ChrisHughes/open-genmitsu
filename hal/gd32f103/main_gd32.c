@@ -26,6 +26,7 @@
 #include "board_defaults.h" /* board_seed_defaults_if_generic() — spec 08 §6 */
 #include "eeprom_gd32.h"   /* eeprom_gd32_init / eeprom_commit */
 #include "estop_gd32.h"    /* estop_init() — E-stop (PB2) EXTI2 emergency stop */
+#include "mpg_gd32.h"      /* mpg_gd32_init() — MPG pendant inputs (EXTI1 + selection) */
 #include "ui_machine_gd32.h" /* panel UI <-> grbl machine glue (panel milestone) */
 
 /* ---- Reset-path diagnostic trace (ONLY with -DDBG_RESET_TRACE; `make firmware_dbg`) ----
@@ -97,6 +98,20 @@ int main(void)
   // $RST=*). No-op when user-saved settings exist. Must precede the
   // HOMING_INIT_LOCK check below (reads settings.flags).
   board_seed_defaults_if_generic();
+  // PORT ADDITION (owner 2026-12-13): one-time $23 homing-direction self-heal.
+  // Corrects stale homing_dir_mask on boards flashed with an older seed (the
+  // seed above only runs on generic-default settings). Idempotent. Must run
+  // before stepper_init()/system_init() consume the settings. See board_defaults.c.
+  board_heal_homing_dir();
+  // PORT ADDITION (owner bench 2026-12-14, report #5 follow-up): one-time $6
+  // probe-invert self-heal — same pattern as the $23 heal above. Corrects a
+  // stale $6=0 on boards flashed before the probe-invert seed bit existed (the
+  // seed only runs on generic-default settings; the settings page survives a
+  // re-flash). This board's probe is an inverted NC opto (rest LOW) that
+  // REQUIRES $6=1; with $6=0 grbl reads the resting pin as 'triggered' and
+  // raises EXEC_ALARM_PROBE_FAIL_INITIAL the instant a probe cycle starts
+  // (panel ALARM banner + job cancel, E-stop untouched). Idempotent.
+  board_heal_probe_invert();
   stepper_init();  // Configure stepper pins and interrupt timers
   system_init();   // Configure pinout pins and pin-change interrupt
 
@@ -108,6 +123,15 @@ int main(void)
   // clears EXTI_PD first, so a pin already held in its actuated state at boot
   // does not raise a spurious alarm; the next actual press does. See estop_gd32.c.
   estop_init();
+
+  /* PORT ADDITION (MPG discovery, 2026-12-12): arm the MPG pendant inputs —
+     EXTI1 quadrature (PA1/B, stock parity) + the six one-hot active-low
+     selection lines (bench-resolved; spec 04 §4c/§4d). Observability only
+     this increment: the counter is bench-logged from the UI idle hook; jog
+     emission (motion) is the next increment. Same post-sei convention as
+     estop_init() — EXTI_PD is cleared before arming, so no spurious count
+     at boot. Board facts come from board_config.h only (HAL strategy). */
+  mpg_gd32_init();
 
   // Initialize system state.
   #ifdef FORCE_INITIALIZATION_ALARM
@@ -124,8 +148,16 @@ int main(void)
   // NOTE: The startup script will run after successful completion of the homing cycle, but
   // not after disabling the alarm locks. Prevents motion startup blocks from crashing into
   // things uncontrollably. Very bad.
+  /* PORT GATE (owner 2026-12-12): BOARD_HOMING_LOCK_AT_BOOT (board_config.h).
+     0 = boot UNLOCKED, matching the stock firmware's safety model — its alarm is
+     gated purely off the physical switches, so this toaster-sized CNC drops
+     grbl's power-up homing lock. $22 stays enabled (board_defaults.c), so the
+     panel Home ($H) key still homes on demand and physical-switch alarms (E-stop
+     EXTI2 + limits PB6/7/8) are unchanged. 1 = restore grbl's power-up lock. */
   #ifdef HOMING_INIT_LOCK
-    if (bit_istrue(settings.flags,BITFLAG_HOMING_ENABLE)) { sys.state = STATE_ALARM; }
+    #if BOARD_HOMING_LOCK_AT_BOOT
+      if (bit_istrue(settings.flags,BITFLAG_HOMING_ENABLE)) { sys.state = STATE_ALARM; }
+    #endif
   #endif
 
   // PORT ADDITION (panel milestone): bring up the offline panel UI against

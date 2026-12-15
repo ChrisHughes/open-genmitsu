@@ -32,6 +32,7 @@
 #include "grbl.h"             /* settings, sys, spindle_control.h, gcode.h, protocol.h */
 #include "spindle_gd32.h"     /* pure math + TIM1 geometry + PWM model constants */
 #include "spindle_hw_gd32.h"  /* TIM1/PA8 hardware layer (grbl-free; one init path) */
+#include "air_assist_gd32.h"  /* PA11 air-assist / relay output (AIRASSIST_MODE) */
 
 /* Software-tracked spindle state (no direction pin to read). Mirrors grbl's
    derived state: PWM actively driving (pwm != OFF) + last direction. Written
@@ -101,6 +102,10 @@ void spindle_set_state(uint8_t state, float rpm)
     spindle_dir_ccw = (state == SPINDLE_ENABLE_CCW) ? 1 : 0;
     spindle_set_speed(spindle_compute_pwm_value(rpm));
   }
+  /* Mirror the new spindle state onto the PA11 air-assist / relay output
+     (AIRASSIST_MODE: LASER = spindle-on energises, RELAY_FWD_REV = M4 only).
+     Atomic BOP/BC write — safe here (main loop) and against the stepper ISR. */
+  air_assist_gd32_update();
   sys.report_ovr_counter = 0;   /* report the override change immediately (parity) */
 }
 

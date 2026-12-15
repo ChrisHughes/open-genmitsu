@@ -14,6 +14,7 @@
 #include "grbl.h"           /* settings_t, BITFLAG_*, X_AXIS, N_AXIS */
 #include "settings.h"       /* extern settings_t settings */
 #include "board_defaults.h"
+#include "board_config.h"   /* BOARD_HOME_DIR_AXIS_MASK (board-derived $23) */
 
 /* ---- stubs for grbl's settings.c surface ---- */
 settings_t settings;
@@ -80,7 +81,16 @@ int main(void)
         settings.max_travel[Y_AXIS] == -200.0 &&
         settings.max_travel[Z_AXIS] == -80.0, "max travel = -300/-200/-80 (grbl-negative)");
   CHECK(settings.rpm_max == 10000.0, "rpm max = 10000");
-  CHECK(settings.homing_dir_mask == 7, "homing dir mask = 7 (spec 07 corrected)");
+  CHECK(settings.homing_dir_mask == BOARD_HOME_DIR_AXIS_MASK,
+        "homing dir mask = board-derived mask (X-/Y+/Z+)");
+  /* Pin the board-derived value itself: X- (bit0 SET) + Y+ (bit1=0) + Z+
+     (bit2=0) = 1. $23 semantics (source-verified limits.c): bit SET = home
+     NEGATIVE, bit CLEAR = home POSITIVE. X homes -X; Y homes +Y = BACK and Z
+     homes +Z = UP (owner bench 2026-12-14 — finding #2 resolved: the front
+     (-Y) limit switch was mechanically bound by an over-length screw AND the
+     machine zero is back-left, so Y must home to the back). The old un-benched
+     `$23=7` homed Z negative = down toward the workpiece. */
+  CHECK(BOARD_HOME_DIR_AXIS_MASK == 1, "BOARD_HOME_DIR_AXIS_MASK == 1 (X-/Y+/Z+)");
   CHECK(settings.homing_feed_rate == 100.0, "homing feed = 100");
   CHECK(settings.homing_pulloff == 2.0, "homing pulloff = 2.0");
   CHECK(bit_istrue(settings.flags, BITFLAG_INVERT_LIMIT_PINS), "$5 limit invert");
@@ -122,6 +132,49 @@ int main(void)
   CHECK(g_write_calls == 2, "post-RST seed persisted");
   CHECK(settings.steps_per_mm[X_AXIS] == 800.0 &&
         bit_istrue(settings.flags, BITFLAG_HOMING_ENABLE), "post-RST seed correct");
+
+  /* 5b: $23 self-heal (owner 2026-12-13). Boards flashed with an older seed
+         carry a stale $23 (e.g. 7) that the generic-default seed path never
+         touches. board_heal_homing_dir() must force $23 to the board-derived
+         mask and persist — and be a no-op when $23 already matches. */
+  settings.homing_dir_mask = 7;               /* simulate a pre-fix flashed board */
+  g_write_calls = 0;
+  board_heal_homing_dir();
+  CHECK(settings.homing_dir_mask == BOARD_HOME_DIR_AXIS_MASK, "heal: stale $23=7 -> board mask");
+  CHECK(g_write_calls == 1, "heal: persisted once");
+  board_heal_homing_dir();
+  CHECK(g_write_calls == 1, "heal: idempotent when $23 already correct");
+  /* Heal must run on NON-generic (user-saved) settings too — that is the whole
+     point: the seed path is gated on generic defaults, the heal is not. */
+  settings = defaults; settings.steps_per_mm[X_AXIS] = 123.0;  /* user tweak */
+  settings.homing_dir_mask = 7;
+  g_write_calls = 0;
+  board_heal_homing_dir();
+  CHECK(settings.homing_dir_mask == BOARD_HOME_DIR_AXIS_MASK &&
+        settings.steps_per_mm[X_AXIS] == 123.0, "heal: corrects $23, preserves user tweak");
+
+  /* 5c: $6 probe-invert self-heal (owner bench 2026-12-14, report #5 follow-up).
+         Boards flashed before the probe-invert seed bit carry a stale $6=0. With
+         $6=0 grbl XORs this board's resting-LOW probe pin and reads it
+         'triggered', raising EXEC_ALARM_PROBE_FAIL_INITIAL at probe start (panel
+         ALARM banner + job cancel). board_heal_probe_invert() must force $6=1 +
+         persist, run on NON-generic (user-saved) settings too, and be a no-op
+         when $6 is already set. */
+  settings = defaults;                       /* generic: $6=0 */
+  CHECK(!bit_istrue(settings.flags, BITFLAG_INVERT_PROBE_PIN), "probe-heal: pre $6=0");
+  g_write_calls = 0;
+  board_heal_probe_invert();
+  CHECK(bit_istrue(settings.flags, BITFLAG_INVERT_PROBE_PIN), "probe-heal: stale $6=0 -> 1");
+  CHECK(g_write_calls == 1, "probe-heal: persisted once");
+  board_heal_probe_invert();
+  CHECK(g_write_calls == 1, "probe-heal: idempotent when $6 already set");
+  settings = defaults; settings.steps_per_mm[X_AXIS] = 123.0;  /* user tweak */
+  settings.flags &= ~BITFLAG_INVERT_PROBE_PIN;                 /* stale $6=0 */
+  g_write_calls = 0;
+  board_heal_probe_invert();
+  CHECK(bit_istrue(settings.flags, BITFLAG_INVERT_PROBE_PIN) &&
+        settings.steps_per_mm[X_AXIS] == 123.0,
+        "probe-heal: corrects $6 on user-saved board, preserves tweak");
 
   /* 6: matcher catches a deviation in EVERY field (guards against a field
         missing from board_settings_are_generic_defaults). */

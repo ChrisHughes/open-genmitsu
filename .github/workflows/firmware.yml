@@ -1,0 +1,68 @@
+name: firmware
+
+# Build every firmware permutation + run the host unit tests, so a change that
+# breaks one board variant (or blows the 96 KB vendor-bootloader app slot) is
+# caught before it lands.
+#
+# Permutations are compile-time flag sets injected into EVERY firmware compile
+# via FW_VARIANT_FLAGS (see the Makefile); each builds to its own directory and
+# is uploaded as a `firmware-<variant>` artifact (drop firmware.bin on the SD).
+#
+# Toolchain: CI uses Ubuntu's gcc-arm-none-eabi + newlib (fast, prebuilt; the
+# Makefile falls back to PATH when no project-local toolchain/ is present). That
+# GCC may differ by a patch from the pinned local Arm GNU 14.3 (tools/
+# setup-toolchain.sh), so treat CI's reported size as indicative — the 96 KB
+# slot carries ~46 KB of headroom. For bit-exact release artifacts, run the same
+# `make firmware ...` locally with the pinned toolchain.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  host-tests:
+    name: host unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive   # grbl/ is a pinned, unmodified submodule
+      - name: make test
+        run: make test
+
+  firmware:
+    name: firmware (${{ matrix.variant }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # One entry per build permutation. Add more as options land — e.g. an
+        # ATC entry with flags "-DUI_ENABLE_ATC=1 -DBOARD_HAS_ATC=1" once the
+        # tool-changer feature does (deferred post-parity, owner 2026-12-07).
+        include:
+          # General-audience default: laser/air-assist follows the spindle.
+          - variant: stock
+            flags: ""
+          # Opt-in reverse-relay mod: M4 drives the direction-reverse relay.
+          - variant: relay_board
+            flags: "-DBOARD_AIR_ASSIST_RELAY_REVERSE=1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Install ARM toolchain (gcc + newlib-nano)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-arm-none-eabi libnewlib-arm-none-eabi
+      - name: make firmware (${{ matrix.variant }})
+        run: >
+          make firmware
+          FW_BUILD=build/${{ matrix.variant }}
+          FW_VARIANT_FLAGS="${{ matrix.flags }}"
+      - name: Upload firmware.bin
+        uses: actions/upload-artifact@v4
+        with:
+          name: firmware-${{ matrix.variant }}
+          path: build/${{ matrix.variant }}/firmware.bin
