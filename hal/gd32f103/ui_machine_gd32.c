@@ -70,6 +70,10 @@
 #include "board_config.h"    /* BOARD_* pin map */
 #include "mpg_gd32.h"        /* MPG pendant: wheel counter + selection dials */
 #include "air_assist_gd32.h" /* PA11 air-assist / relay refresh (idle safety net) */
+#include "sd_gd32.h"         /* SD / SDHC card over SPI2 (read-only) — M5 SD-run */
+#include "sd_fat.h"          /* read-only FAT12/16/32 (mount + root + linear read) */
+#include "sd_run.h"          /* minimal SD job-run engine (features/sd_run) */
+#include "ui_panel3018.h"    /* UI_PANEL_SD_MAX + ui_panel3018_set_files (file browser) */
 
 /* Compile-time axis-count parity (enum constants are not preprocessor
    macros, so this is a type-level assert, not an #if): grbl's N_AXIS and
@@ -184,6 +188,138 @@ static bool p_probe_level(void)
 {
   return gpio_read((gpio_port_t)BOARD_PROBE_PORT, BOARD_PROBE_PIN);
 }
+/* ================= SD-run (M5 increment 1, owner 2026-12-14) =================
+   The SD job-run path: mount a card, enumerate its root into the panel's file
+   browser, and feed a chosen G-code file into grbl's RX ring (the same
+   host-input path the panel keys use — serial_inject_line), with flow control.
+   features/sd_run is PURE (all I/O injected); this TU supplies the machine
+   callbacks (sd_gd32 + sd_fat + the serial RX ring + the alarm predicate).
+
+   SAFETY: the run engine never moves the machine — it only injects completed
+   lines. grbl's parser + STATE_ALARM lockout apply unchanged. The injected halt
+   predicate (grbl alarm OR physical E-stop) stops feeding immediately, and the
+   panel's browser already refuses to START a job while an alarm is up.
+
+   RAM (20 KB budget): the file list is UI_PANEL_SD_MAX x 12 B (~96 B); the
+   runner's buffers (~224 B) are transient; sd_fat_t (~48 B) persists. */
+#define SD_NAME_MAX      12            /* 8.3 name + NUL (matches the panel browser) */
+
+static sdfat_t       g_fs;             /* mounted FAT volume (persist after mount)  */
+static int           g_sd_mounted;     /* 1 = mounted + enumerated                   */
+static char          g_sd_names[UI_PANEL_SD_MAX][SD_NAME_MAX]; /* root file list     */
+static uint8_t       g_sd_count;
+static sdfat_file_t  g_fh;             /* the open job file (valid while running)    */
+static sd_run_t      g_run;            /* the job-run engine                         */
+static bool          g_run_active;     /* a job is feeding (RUNNING)                 */
+
+/* sd_fat disk-read callback: read `count` consecutive 512-B sectors via sd_gd32. */
+static int sd_disk_read(uint32_t sector, uint8_t *buf, uint32_t count)
+{
+  return sd_read_blocks(sector, buf, count);
+}
+
+/* sd_run engine callbacks (features/sd_run injects these). */
+static int  sd_run_read_cb(void *user, uint8_t *buf, uint32_t len)
+{ (void)user; return sdfat_read(&g_fs, &g_fh, buf, len); }
+static void sd_run_inject_cb(void *user, const char *line)
+{ (void)user; serial_inject_line(line); }
+static int  sd_run_rxfree_cb(void *user)
+{ (void)user; return (int)serial_get_rx_buffer_available(); }
+static bool sd_run_halt_cb(void *user)
+{ (void)user; return (g_st.alarm || p_estop_pressed()); }
+
+/* Root-dir enumeration callback: copy each visible file's 8.3 name into the list. */
+static int sd_enum_cb(const char *name, uint32_t size, void *user)
+{
+  (void)size; (void)user;
+  if (g_sd_count >= UI_PANEL_SD_MAX) { return 0; }   /* list full; keep scanning */
+  strncpy(g_sd_names[g_sd_count], name, SD_NAME_MAX - 1);
+  g_sd_names[g_sd_count][SD_NAME_MAX - 1] = '\0';
+  g_sd_count++;
+  return 0;                                          /* keep enumerating */
+}
+
+/* Mount the card + enumerate its root into the panel browser. Returns true on
+   success. Called once at boot (best-effort) and re-runs on a hot-plug insert. */
+static bool sd_mount_and_list(void)
+{
+  g_sd_mounted = 0;
+  g_sd_count   = 0;
+  if (sd_init() != SD_ERR_NONE) {
+    uart1_send_string("[sd] no card (init failed)\r\n");
+    return false;
+  }
+  if (sdfat_mount(&g_fs, sd_disk_read) != 0) {
+    uart1_send_string("[sd] card present but no FAT (mount failed)\r\n");
+    return false;
+  }
+  if (sdfat_list_root(&g_fs, sd_enum_cb, NULL) != 0) {
+    uart1_send_string("[sd] root enumeration failed\r\n");
+    return false;
+  }
+  g_sd_mounted = 1;
+  ui_panel3018_set_files(&g_ui, (const char *const *)g_sd_names, g_sd_count);
+  uart1_send_string("[sd] mounted, ");
+  {
+    char b[4]; uint8_t v = g_sd_count; uint8_t n = 0;
+    do { b[n++] = (char)('0' + (v % 10u)); v = (uint8_t)(v / 10u); } while (v);
+    while (n) { uart1_send_byte(b[--n]); }
+  }
+  uart1_send_string(" files\r\n");
+  return true;
+}
+
+/* Open + start a job (UI_ACTION_SD_OPEN from the browser). */
+static void sd_open_start(const char *name)
+{
+  if (!g_sd_mounted || name == NULL) {
+    uart1_send_string("[sd] open refused (not mounted)\r\n");
+    return;
+  }
+  if (sdfat_open(&g_fs, name, &g_fh) != 0) {
+    uart1_send_string("[sd] open failed (not found)\r\n");
+    return;
+  }
+  sd_run_io_t io = {
+    .read = sd_run_read_cb, .inject = sd_run_inject_cb,
+    .rx_free = sd_run_rxfree_cb, .halt = sd_run_halt_cb, .user = NULL,
+  };
+  sd_run_init(&g_run, &io, g_fh.size);
+  sd_run_start(&g_run);
+  g_run_active = true;
+  uart1_send_string("[sd] run: ");
+  uart1_send_string(name);
+  uart1_send_string(" (");
+  {
+    char b[8]; uint32_t v = g_fh.size; uint8_t n = 0;
+    do { b[n++] = (char)('0' + (v % 10u)); v = (uint8_t)(v / 10u); } while (v);
+    while (n) { uart1_send_byte(b[--n]); }
+  }
+  uart1_send_string(" bytes)\r\n");
+}
+
+/* Stop the running job (UI_ACTION_SD_STOP). */
+static void sd_stop_req(void)
+{
+  if (g_run_active) { sd_run_stop(&g_run); }
+}
+
+/* Advance the job + publish progress. Called from the idle hook; when the job
+   finishes (DONE/STOPPED/ERROR) the active flag clears and the state is logged
+   once. refresh_status reads g_run for the progress fields. */
+static void sd_run_service(void)
+{
+  if (!g_run_active) { return; }
+  sd_run_poll(&g_run);
+  sd_run_state_t st = sd_run_state(&g_run);
+  if (st != SD_RUN_RUNNING) {
+    g_run_active = false;
+    uart1_send_string("[sd] run ended: ");
+    uart1_send_string(st == SD_RUN_DONE    ? "done"   :
+                      st == SD_RUN_STOPPED ? "stopped" : "error");
+    uart1_send_string("\r\n");
+  }
+}
 
 /* ---- inbound: grbl + pins -> ui_status_t (change-detected push) ---- */
 static void refresh_status(void)
@@ -192,7 +328,7 @@ static void refresh_status(void)
   m.grbl_state    = sys.state;
   m.estop_pressed = p_estop_pressed();
   m.limit_mask    = p_limit_mask();
-  m.sd_inserted   = false; /* v1 firmware: no SD feature (P3); uitest keeps the real probe */
+  m.sd_inserted   = g_sd_mounted; /* real card state (M5 SD-run; was hardcoded false) */
   /* Feed override % (sys.f_override is a float multiplier, 1.0 = 100%). */
   {
     float pct = sys.f_override * 100.0f + 0.5f;
@@ -227,6 +363,14 @@ static void refresh_status(void)
   m.homed = g_homed;
 
   ui_adapter_status_update(&g_st, &m);
+
+  /* SD-run status (M5): the adapter copies sd_inserted/homed but knows nothing
+     of the SD-run fields — set them here so the panel's file browser (sd_mounted)
+     and run screen (sd_run_state / sd_run_percent) see live state. The memcmp
+     change-detect below still catches any change, so the screen refreshes. */
+  g_st.sd_mounted   = (uint8_t)g_sd_mounted;
+  g_st.sd_run_state = (uint8_t)(g_run_active ? sd_run_state(&g_run) : SD_RUN_IDLE);
+  g_st.sd_run_percent = (uint8_t)(g_run_active ? sd_run_percent(&g_run) : 0u);
 
   /* Keep the motion gate's lockout in lockstep with the alarm we show the
      operator (grbl STATE_ALARM OR physical E-stop, computed above). The panel
@@ -453,6 +597,11 @@ static void ui_idle_hook(void *user)
     mpg_poll();
   }
 
+  /* SD-run engine (M5): feed the active job a few lines per poll (flow-controlled
+     by the RX ring). Runs before refresh_status so the progress fields it writes
+     (sd_run_percent / sd_run_state) are picked up by the status push below. */
+  sd_run_service();
+
   if (g_ms - g_last_status >= UI_STATUS_MS) {
     g_last_status = g_ms;
     refresh_status();                     /* grbl + pins -> status snapshot (change-detected) */
@@ -619,6 +768,18 @@ static void on_action(void *user, const ui_action_t *a)
     g_last_feed = a->feed_mm_min;
   }
 
+  /* SD-run actions (M5): handled here, not via the adapter (the adapter maps
+     grbl G-code/realtime; SD open/stop drive the sd_run engine instead). The
+     panel browser already gated SD_OPEN on sd_mounted + !alarm. */
+  if (a->kind == UI_ACTION_SD_OPEN) {
+    sd_open_start(a->sd_name);
+    return;
+  }
+  if (a->kind == UI_ACTION_SD_STOP) {
+    sd_stop_req();
+    return;
+  }
+
   char line[48];
   switch (ui_adapter_format_action(a, line, sizeof(line))) {
 
@@ -695,6 +856,14 @@ void ui_machine_gd32_start(void)
   serial_set_idle_hook(ui_idle_hook, NULL);
 
   uart1_send_string("[ui] machine glue up: panel -> grbl adapter (alarm-gated; lines via RX-ring inject)\r\n");
+
+  /* SD card mount + file enumeration (M5 SD-run, best-effort at boot). If a card
+     is present + FAT-formatted, its root files populate the panel's file browser;
+     if not, the browser shows "No SD card" and the rest of the UI is unaffected.
+     Placed after the idle hook is armed so a hot-plug re-mount can ride the hook
+     later; the boot mount itself runs inline here. */
+  sd_mount_and_list();
+  refresh_status();   /* re-push so the first draw reflects sd_mounted + the file list */
 
   /* Probe-pin + invert-flag boot diagnostic (report #5 follow-up, 2026-12-14):
      board_heal_probe_invert() forces $6=1 for this board's resting-LOW probe

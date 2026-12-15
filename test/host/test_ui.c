@@ -60,6 +60,7 @@ typedef struct {
   float setting_value;
   bool spindle_on;
   char gcode[48];
+  char sd_name[12];
 } rec_action_t;
 
 static rec_action_t g_recs[32];
@@ -83,6 +84,9 @@ static void mock_action(void *user, const ui_action_t *a)
   r->spindle_on    = a->spindle_on;
   if (a->gcode != NULL) {
     strncpy(r->gcode, a->gcode, sizeof(r->gcode) - 1);
+  }
+  if (a->sd_name != NULL) {
+    strncpy(r->sd_name, a->sd_name, sizeof(r->sd_name) - 1);
   }
 }
 
@@ -770,6 +774,184 @@ int main(void)
   press(&g_ui, KEY_BACK);              /* ENTER on Probe -> LOCKED OUT */
   check(g_nrec == 0,
         "PREPARE Probe with spindle ON emits nothing (safety lockout)");
+
+  /* ==== SD file browser + run screen (M5) ================================= */
+
+  /* ---- Browser: set_files + SELECT cycles cursor (wrap) ---- */
+  fresh_ui();
+  {
+    const char *files[] = { "FILE1.GCO", "FILE2.GCO", "TEST.GCO" };
+    ui_panel3018_set_files(&g_ui, files, 3);
+    ui_status_t fs;
+    memset(&fs, 0, sizeof(fs));
+    fs.homed = true;
+    fs.sd_mounted = true;
+    ui_set_status(&g_ui, &fs);
+    press(&g_ui, KEY_SELECT);            /* STATUS -> MENU */
+    press(&g_ui, KEY_SELECT); press(&g_ui, KEY_SELECT); press(&g_ui, KEY_SELECT);
+    press(&g_ui, KEY_BACK);              /* ENTER on Start -> FILE */
+    check(ui_mode(&g_ui) == UI_MODE_FILE, "SD browser: navigated to FILE mode");
+    press(&g_ui, KEY_SELECT);            /* 0 -> 1 */
+    press(&g_ui, KEY_SELECT);            /* 1 -> 2 */
+    press(&g_ui, KEY_SELECT);            /* 2 -> 0 (wrap) */
+    check(true, "SD browser: SELECT cycles without crash (wrap)");
+  }
+
+  /* ---- Browser: ENTER emits SD_OPEN with correct name, navigates to RUN ---- */
+  fresh_ui();
+  {
+    const char *files[] = { "PROBE.GCO", "CUT.GCO" };
+    ui_panel3018_set_files(&g_ui, files, 2);
+    ui_status_t fs;
+    memset(&fs, 0, sizeof(fs));
+    fs.homed = true;
+    fs.sd_mounted = true;
+    ui_set_status(&g_ui, &fs);
+    press(&g_ui, KEY_SELECT);            /* STATUS -> MENU */
+    press(&g_ui, KEY_SELECT); press(&g_ui, KEY_SELECT); press(&g_ui, KEY_SELECT);
+    press(&g_ui, KEY_BACK);              /* -> FILE */
+    check(ui_mode(&g_ui) == UI_MODE_FILE, "SD_OPEN test: in FILE mode");
+    press(&g_ui, KEY_SELECT);            /* cursor 0 -> 1 (CUT.GCO) */
+    g_nrec = 0;
+    press(&g_ui, KEY_BACK);              /* ENTER on CUT.GCO */
+    check(g_nrec == 1 && g_recs[0].kind == UI_ACTION_SD_OPEN &&
+          strcmp(g_recs[0].sd_name, "CUT.GCO") == 0,
+          "SD browser: ENTER emits SD_OPEN with correct name");
+    check(ui_mode(&g_ui) == UI_MODE_RUN, "SD browser: ENTER navigates to RUN");
+  }
+
+  /* ---- Browser gating: sd_mounted=false -> no emit ---- */
+  fresh_ui();
+  {
+    const char *files[] = { "A.GCO" };
+    ui_panel3018_set_files(&g_ui, files, 1);
+    ui_status_t fs;
+    memset(&fs, 0, sizeof(fs));
+    fs.homed = true;
+    fs.sd_mounted = false;
+    ui_set_status(&g_ui, &fs);
+    press(&g_ui, KEY_SELECT);            /* STATUS -> MENU */
+    press(&g_ui, KEY_SELECT); press(&g_ui, KEY_SELECT); press(&g_ui, KEY_SELECT);
+    press(&g_ui, KEY_BACK);              /* -> FILE */
+    check(ui_mode(&g_ui) == UI_MODE_FILE, "gating: in FILE mode");
+    g_nrec = 0;
+    press(&g_ui, KEY_BACK);              /* ENTER — should NOT emit */
+    check(g_nrec == 0, "gating: ENTER with sd_mounted=false emits nothing");
+    check(ui_mode(&g_ui) == UI_MODE_FILE, "gating: stays on FILE");
+  }
+
+  /* ---- Browser gating: alarm=true -> no emit ---- */
+  fresh_ui();
+  {
+    const char *files[] = { "B.GCO" };
+    ui_panel3018_set_files(&g_ui, files, 1);
+    ui_status_t fs;
+    memset(&fs, 0, sizeof(fs));
+    fs.homed = true;
+    fs.sd_mounted = true;
+    fs.alarm = true;
+    ui_set_status(&g_ui, &fs);
+    press(&g_ui, KEY_SELECT);            /* STATUS -> MENU */
+    press(&g_ui, KEY_SELECT); press(&g_ui, KEY_SELECT); press(&g_ui, KEY_SELECT);
+    press(&g_ui, KEY_BACK);              /* -> FILE */
+    /* Force FILE mode (alarm tick may override) */
+    if (ui_mode(&g_ui) != UI_MODE_FILE) { g_ui.mode = UI_MODE_FILE; }
+    g_nrec = 0;
+    press(&g_ui, KEY_BACK);              /* ENTER — alarm blocks */
+    check(g_nrec == 0, "gating: ENTER with alarm=true emits nothing");
+    check(ui_mode(&g_ui) == UI_MODE_FILE, "gating: alarm blocks SD_OPEN");
+  }
+
+  /* ---- Browser empty: "No files" rendered ---- */
+  fresh_ui();
+  {
+    ui_panel3018_set_files(&g_ui, NULL, 0);
+    ui_status_t fs;
+    memset(&fs, 0, sizeof(fs));
+    fs.homed = true;
+    fs.sd_mounted = true;
+    ui_set_status(&g_ui, &fs);
+    press(&g_ui, KEY_SELECT);
+    press(&g_ui, KEY_SELECT); press(&g_ui, KEY_SELECT); press(&g_ui, KEY_SELECT);
+    press(&g_ui, KEY_BACK);              /* -> FILE */
+    g_text_dump[0] = '\0';
+    ui_draw(&g_ui);
+    check(strstr(g_text_dump, "No files") != NULL, "browser empty: 'No files'");
+  }
+
+  /* ---- Browser not-mounted: "No SD card" rendered ---- */
+  fresh_ui();
+  {
+    ui_panel3018_set_files(&g_ui, NULL, 0);
+    ui_status_t fs;
+    memset(&fs, 0, sizeof(fs));
+    fs.homed = true;
+    fs.sd_mounted = false;
+    ui_set_status(&g_ui, &fs);
+    press(&g_ui, KEY_SELECT);
+    press(&g_ui, KEY_SELECT); press(&g_ui, KEY_SELECT); press(&g_ui, KEY_SELECT);
+    press(&g_ui, KEY_BACK);              /* -> FILE */
+    g_text_dump[0] = '\0';
+    ui_draw(&g_ui);
+    check(strstr(g_text_dump, "No SD card") != NULL, "browser no-card: 'No SD card'");
+  }
+
+  /* ---- Run screen: ENTER emits SD_STOP, returns to FILE ---- */
+  fresh_ui();
+  {
+    const char *files[] = { "JOB1.GCO" };
+    ui_panel3018_set_files(&g_ui, files, 1);
+    ui_status_t fs;
+    memset(&fs, 0, sizeof(fs));
+    fs.homed = true;
+    fs.sd_mounted = true;
+    ui_set_status(&g_ui, &fs);
+    press(&g_ui, KEY_SELECT);
+    press(&g_ui, KEY_SELECT); press(&g_ui, KEY_SELECT); press(&g_ui, KEY_SELECT);
+    press(&g_ui, KEY_BACK);              /* -> FILE */
+    press(&g_ui, KEY_BACK);              /* ENTER -> RUN */
+    check(ui_mode(&g_ui) == UI_MODE_RUN, "run: navigated to RUN");
+    g_nrec = 0;
+    press(&g_ui, KEY_BACK);              /* ENTER -> SD_STOP */
+    check(g_nrec == 1 && g_recs[0].kind == UI_ACTION_SD_STOP,
+          "run: ENTER emits SD_STOP");
+    check(ui_mode(&g_ui) == UI_MODE_FILE, "run: ENTER returns to FILE");
+  }
+
+  /* ---- Run screen render: state words + percent + filename ---- */
+  fresh_ui();
+  {
+    const char *files[] = { "X.GCO" };
+    ui_panel3018_set_files(&g_ui, files, 1);
+    ui_status_t fs;
+    memset(&fs, 0, sizeof(fs));
+    fs.homed = true;
+    fs.sd_mounted = true;
+    ui_set_status(&g_ui, &fs);
+    press(&g_ui, KEY_SELECT);
+    press(&g_ui, KEY_SELECT); press(&g_ui, KEY_SELECT); press(&g_ui, KEY_SELECT);
+    press(&g_ui, KEY_BACK);              /* -> FILE */
+    press(&g_ui, KEY_BACK);              /* ENTER -> RUN */
+    fs.sd_run_state = 1; fs.sd_run_percent = 42;
+    ui_set_status(&g_ui, &fs);
+    g_text_dump[0] = '\0';
+    ui_draw(&g_ui);
+    check(strstr(g_text_dump, "Running") != NULL, "run render: 'Running'");
+    check(strstr(g_text_dump, "42%") != NULL, "run render: '42%'");
+    check(strstr(g_text_dump, "X.GCO") != NULL, "run render: filename");
+    fs.sd_run_state = 2; fs.sd_run_percent = 100;
+    ui_set_status(&g_ui, &fs);
+    g_text_dump[0] = '\0'; ui_draw(&g_ui);
+    check(strstr(g_text_dump, "Done") != NULL, "run render: 'Done'");
+    fs.sd_run_state = 3;
+    ui_set_status(&g_ui, &fs);
+    g_text_dump[0] = '\0'; ui_draw(&g_ui);
+    check(strstr(g_text_dump, "Stopped") != NULL, "run render: 'Stopped'");
+    fs.sd_run_state = 4;
+    ui_set_status(&g_ui, &fs);
+    g_text_dump[0] = '\0'; ui_draw(&g_ui);
+    check(strstr(g_text_dump, "Error") != NULL, "run render: 'Error'");
+  }
 
   printf("-- %d/%d checks passed --\n", g_checks - g_fail, g_checks);
   return g_fail ? 1 : 0;

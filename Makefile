@@ -258,7 +258,18 @@ build/test_motion_gate: features/motion_gate/motion_gate.h features/motion_gate/
 	@mkdir -p build
 	$(CC_HOST) -std=c11 -Wall -Wextra -Werror -O2 -g -Ifeatures -Ifeatures/ui -Ifeatures/motion_gate \
 	  -o $@ test/host/test_motion_gate.c features/motion_gate/motion_gate.c
-test: build/test_air_assist build/test_gpio_pure build/test_cpu_map build/test_stepper_gd32 build/test_spindle_gd32 build/test_serial_gd32 build/test_eeprom_gd32 build/test_board_defaults build/test_estop_gd32 build/test_mpg build/test_sd_fat build/test_sd_crc build/test_st7735 build/test_st7735_text build/test_keypad build/test_ui build/test_ui_adapter build/test_motion_gate
+# SD job-run engine (M5 increment 1, owner 2026-12-14). Pure + host-testable:
+# the REAL sd_run.c compiles standalone (no grbl, no hardware, no sd_fat — every
+# I/O op is injected), so it runs against a RAM "file" with a simulated RX ring:
+# line splitting (LF/CRLF/no-trailing-newline/long line), comment + blank skip,
+# ring flow control (hold when full, resume on drain), and the state machine
+# (RUNNING/DONE/STOPPED/ERROR).
+build/test_sd_run: features/sd_run/sd_run.h features/sd_run/sd_run.c \
+                   test/host/test_sd_run.c
+	@mkdir -p build
+	$(CC_HOST) -std=c11 -Wall -Wextra -Werror -O2 -g -Ifeatures/sd_run \
+	  -o $@ test/host/test_sd_run.c features/sd_run/sd_run.c
+test: build/test_air_assist build/test_gpio_pure build/test_cpu_map build/test_stepper_gd32 build/test_spindle_gd32 build/test_serial_gd32 build/test_eeprom_gd32 build/test_board_defaults build/test_estop_gd32 build/test_mpg build/test_sd_fat build/test_sd_crc build/test_st7735 build/test_st7735_text build/test_keypad build/test_ui build/test_ui_adapter build/test_motion_gate build/test_sd_run
 	@echo "== running host unit tests =="
 	@./build/test_air_assist
 	@./build/test_gpio_pure
@@ -278,6 +289,7 @@ test: build/test_air_assist build/test_gpio_pure build/test_cpu_map build/test_s
 	@./build/test_ui
 	@./build/test_ui_adapter
 	@./build/test_motion_gate
+	@./build/test_sd_run
 
 # ---- ARM core size probe (compile-only; validates the lean budget) ----
 build/size/%.o: grbl/grbl/%.c $(GRBL_HDRS) $(HAL_HDRS)
@@ -656,6 +668,12 @@ UI_FW_OBJS := $(FW_BUILD)/ui.o $(FW_BUILD)/ui_panel3018.o $(FW_BUILD)/keypad.o \
               $(FW_BUILD)/ui_gd32.o $(FW_BUILD)/lcd_gd32.o $(FW_BUILD)/adc_gd32.o \
               $(FW_BUILD)/spi_gd32.o $(FW_BUILD)/st7735.o $(FW_BUILD)/st7735_text.o \
               $(FW_BUILD)/ui_machine_gd32.o
+# SD-run (M5 increment 1, owner 2026-12-14): the pure job-run engine + the
+# read-only FAT layer + the SD/SPI2 card driver. sd_run + sd_fat are pure
+# (no grbl / no registers); sd_gd32 touches only gd32f103.h + spi_gd32 (the
+# shared SPI2 bus, CS = PB1 — lcd_gd32 already shares it). ui_machine_gd32
+# (ARM_FLAGS + the features includes) wires them to grbl's RX ring.
+SD_FW_OBJS := $(FW_BUILD)/sd_run.o $(FW_BUILD)/sd_fat.o $(FW_BUILD)/sd_gd32.o
 # MPG pendant (MPG discovery, 2026-12-12): the pure decode core
 # (features/mpg — pin-free, no grbl, same discipline as features/ui_adapter)
 # + the GD32 EXTI1 glue (port-layer flags, no grbl force-include: it touches
@@ -665,7 +683,7 @@ MPG_FW_OBJS := $(FW_BUILD)/mpg.o $(FW_BUILD)/mpg_gd32.o
 FW_OBJS := $(PORT_FW_OBJS) $(SURFACE_FW_OBJS) $(FW_BUILD)/main_gd32.o \
            $(FW_BUILD)/eeprom_gd32.o \
            $(FW_BUILD)/board_defaults.o $(FW_BUILD)/air_assist.o $(FW_BUILD)/air_assist_gd32.o \
-           $(GRBL_FW_OBJS) $(UI_FW_OBJS) $(MPG_FW_OBJS)
+           $(GRBL_FW_OBJS) $(UI_FW_OBJS) $(MPG_FW_OBJS) $(SD_FW_OBJS)
 
 # MPG compile rules (port-layer flags: no grbl, no cpu_map force-include —
 # same group as the boot/uart/gpio layer).
@@ -758,7 +776,7 @@ $(FW_BUILD)/air_assist.o: features/air_assist.c features/air_assist.h
 UI_FLAGS := -mcpu=cortex-m3 -mthumb -Os -std=gnu11 -g \
             -Ihal/gd32f103 -I$(BOARD_DIR) -Idrivers/st7735 \
             -Ifeatures -Ifeatures/ui -Ifeatures/ui_panel3018 -Ifeatures/ui_adapter -Ifeatures/motion_gate
-UI_MACHINE_FLAGS := $(ARM_FLAGS) -Ifeatures -Ifeatures/ui -Ifeatures/ui_adapter -Ifeatures/mpg -Ifeatures/motion_gate
+UI_MACHINE_FLAGS := $(ARM_FLAGS) -Ifeatures -Ifeatures/ui -Ifeatures/ui_adapter -Ifeatures/ui_panel3018 -Ifeatures/mpg -Ifeatures/motion_gate -Ifeatures/sd_run -Idrivers/sd_fat
 # (UI_FW_OBJS is defined up with the other FW object lists — FW_OBJS expands
 #  immediately, so the list must exist before it.)
 
@@ -817,9 +835,28 @@ $(FW_BUILD)/st7735_text.o: drivers/st7735/st7735_text.c $(UI_DEPS)
 
 $(FW_BUILD)/ui_machine_gd32.o: hal/gd32f103/ui_machine_gd32.c $(GRBL_HDRS) $(HAL_HDRS) $(BOARD_HDRS) \
                                features/ui/ui.h features/ui_adapter/ui_adapter.h \
-                               features/motion_gate/motion_gate.h
+                               features/motion_gate/motion_gate.h \
+                               features/ui_panel3018/ui_panel3018.h features/sd_run/sd_run.h \
+                               drivers/sd_fat/sd_fat.h hal/gd32f103/sd_gd32.h
 	@mkdir -p $(FW_BUILD)
 	$(CC_ARM) $(UI_MACHINE_FLAGS) -c $< -o $@
+
+# SD-run objects (M5 increment 1). sd_run + sd_fat are PURE (no grbl / no
+# registers — every I/O op injected), so they build with plain flags; sd_gd32
+# touches gd32f103.h + spi_gd32 (the shared SPI2 bus). Mirrors the sdtest image
+# flags (-Ihal/gd32f103 -I$(BOARD_DIR) -Idrivers/sd_fat).
+$(FW_BUILD)/sd_run.o: features/sd_run/sd_run.c features/sd_run/sd_run.h
+	@mkdir -p $(FW_BUILD)
+	$(CC_ARM) -mcpu=cortex-m3 -mthumb -Os -std=gnu11 -g -Ifeatures/sd_run -c $< -o $@
+
+$(FW_BUILD)/sd_fat.o: drivers/sd_fat/sd_fat.c drivers/sd_fat/sd_fat.h
+	@mkdir -p $(FW_BUILD)
+	$(CC_ARM) -mcpu=cortex-m3 -mthumb -Os -std=gnu11 -g -Idrivers/sd_fat -c $< -o $@
+
+$(FW_BUILD)/sd_gd32.o: hal/gd32f103/sd_gd32.c hal/gd32f103/sd_gd32.h hal/gd32f103/spi_gd32.h \
+                       $(HAL_HDRS) $(BOARD_HDRS)
+	@mkdir -p $(FW_BUILD)
+	$(CC_ARM) -mcpu=cortex-m3 -mthumb -Os -std=gnu11 -g -Ihal/gd32f103 -I$(BOARD_DIR) -c $< -o $@
 
 $(FW_BUILD)/startup_gd32f103.o: hal/gd32f103/startup_gd32f103.s
 	@mkdir -p $(FW_BUILD)

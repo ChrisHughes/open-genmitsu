@@ -48,6 +48,10 @@ extern "C" {
    values live in ui_panel3018.c). */
 #define UI_PANEL_STEP_COUNT   3
 
+/* Maximum number of SD files the browser displays. The firmware glue should
+   size its buffer to match this cap. */
+#define UI_PANEL_SD_MAX       8
+
 /* Boot-splash length in ui_tick() beats: STATUS (the boot screen) auto-
    advances to MENU after this many ticks (~1 s at a 50 ms tick cadence). A
    key press skips the splash sooner. One-shot: re-entering STATUS (MENU
@@ -69,6 +73,13 @@ void ui_panel3018_bind(ui_t *ui);
 
 /* Reset board-only state (cursors / step / zero / spindle / settings). */
 void ui_panel3018_reset(void);
+
+/* Inject the current SD file list for the browser screen. Names are copied into
+   internal static buffers (up to UI_PANEL_SD_MAX entries, each truncated to 11
+   characters + NUL). `count` is clamped to UI_PANEL_SD_MAX. Resets the browser
+   cursor to 0 and marks the UI dirty. Call from the glue whenever the file list
+   changes (e.g. after a mount or directory scan). */
+void ui_panel3018_set_files(ui_t *ui, const char *const *names, uint8_t count);
 
 #ifdef __cplusplus
 }

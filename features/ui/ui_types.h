@@ -106,6 +106,8 @@ typedef enum {
   UI_ACTION_STATUS_REQ,  /* (no payload)                   -> send '?'         */
   UI_ACTION_UNLOCK,      /* (no payload)  RECOVERY: $X — never alarm-gated     */
   UI_ACTION_HOME,        /* (no payload)  RECOVERY/op: $H homing — E-stop-checked in glue */
+  UI_ACTION_SD_OPEN,     /* sd_name       -> open + run an SD G-code file (M5)  */
+  UI_ACTION_SD_STOP,     /* (no payload)  -> stop the running SD job             */
 } ui_action_kind_t;
 
 typedef enum { UI_RT_RESET = 0, UI_RT_FEED_HOLD } ui_realtime_t;
@@ -130,6 +132,7 @@ typedef struct {
   uint8_t        zero_axes;    /* ZERO: bitmask of axes to zero                  */
   ui_setting_id_t setting_id;  /* SETTINGS: which setting                        */
   float          setting_value;/* SETTINGS: new value                            */
+  const char    *sd_name;      /* SD_OPEN: 8.3 filename to open + run            */
 } ui_action_t;
 
 /* ---- status snapshot, filled by the HAL from grbl realtime (spec 19 §4).
@@ -153,6 +156,9 @@ typedef struct {
   bool    sd_inserted;           /* SD card present (stock status-bar field)     */
   bool    homed;                 /* a homing cycle has completed since reset —
                                     drives the dynamic 4th hub tile (spec 19)   */
+  bool    sd_mounted;            /* SD card mounted + a file list is live (M5)   */
+  uint8_t sd_run_state;          /* sd_run_state_t of the active SD job (M5)     */
+  uint8_t sd_run_percent;        /* 0..100 progress of the active SD job         */
 } ui_status_t;
 
 /* ---- render seam (spec 19 §2): injected draw primitives over drivers/st7735.

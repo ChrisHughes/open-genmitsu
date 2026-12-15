@@ -25,11 +25,16 @@ static const float k_steps_mm[UI_PANEL_STEP_COUNT] = { 0.1f, 1.0f, 10.0f };
 /* ---- board state (this panel's cursors / step / zero / spindle / settings).
    File-scope static: there is exactly one offline panel, so a single instance
    is the lean choice (no allocation, no indirection). Reset by bind/reset. ---- */
+
+/* SD filename storage size: 11 chars + NUL (8.3 names are <=12 chars). */
+#define P_SD_NAME_LEN 12
+
 typedef struct {
   uint8_t menu_cursor;      /* MENU hub cursor                                */
   uint8_t prepare_cursor;   /* PREPARE list cursor                            */
   uint8_t settings_cursor;  /* SETTINGS: 0..COUNT-1 = field, COUNT = Back     */
   uint8_t dro_cursor;       /* DRO action-menu cursor                         */
+  uint8_t file_cursor;      /* SD file-browser cursor                         */
   uint8_t step_idx;         /* index into k_steps_mm                          */
   uint16_t splash_ticks;    /* boot-splash beats elapsed (STATUS only)        */
   bool    splash_done;      /* splash auto-advance already fired (one-shot)   */
@@ -37,6 +42,9 @@ typedef struct {
   bool    zero_active;      /* a G92 work zero is set (enables Clear)         */
   bool    spindle_on;       /* UI-tracked spindle state                       */
   bool    spindle_cw;       /* spindle direction (reverse gate only)          */
+  uint8_t run_state;        /* mirrored ui->status.sd_run_state for RUN screen */
+  uint8_t run_percent;      /* mirrored ui->status.sd_run_percent for RUN screen */
+  char    run_name[P_SD_NAME_LEN]; /* filename of the active SD job */
   ui_settings_t settings;   /* the five machine settings                      */
 } ui_panel_state_t;
 
@@ -71,6 +79,10 @@ static uint32_t  p_other_sig;          /* its packed render inputs (non-WPos)   
    is only valid during the callback; the HAL adapter consumes it synchronously
    (copies if it must persist). Single-panel firmware => one scratch is fine. */
 static char g_gcode[48];
+
+/* ---- SD file list (injected via ui_panel3018_set_files) ---- */
+static char     g_sd_files[UI_PANEL_SD_MAX][P_SD_NAME_LEN];
+static uint8_t  g_sd_count;   /* number of valid entries (clamped to UI_PANEL_SD_MAX) */
 
 /* ---- keymap (owner answer 1 + 7). Tunable: change here only. ----
    SELECT advances the selection; BACK/ENTER activates; STEP cycles the jog
@@ -1055,20 +1067,158 @@ static void settings_draw(ui_t *ui)
   ui_draw_text(ui, 8, (int16_t)(y + 2), "Back");
 }
 
-/* ================= FILE stub (SD browser is P3): any key -> MENU ========== */
+/* ================= FILE (SD browser, M5) ====================================
+   SELECT advances file_cursor through the injected list (wrap). BACK/ENTER
+   activates: if sd_mounted && !alarm && a file is selected, emit SD_OPEN with
+   the 8.3 name and navigate to RUN. Otherwise stay on the browser. */
 static void file_on_event(ui_t *ui, const ui_event_t *ev)
 {
-  (void)ev;
-  ui->mode  = UI_MODE_MENU;
-  ui->dirty = true;
+  switch (ev->key) {
+    case P_KEY_SELECT:
+      if (g_sd_count > 0) {
+        g_panel.file_cursor = (uint8_t)((g_panel.file_cursor + 1) % g_sd_count);
+      }
+      ui->dirty = true;
+      break;
+    case P_KEY_ENTER:
+      /* Gate: need sd_mounted, no alarm, and at least one file */
+      if (!ui->status.sd_mounted || ui->status.alarm || g_sd_count == 0) {
+        break;   /* stay on the browser */
+      }
+      if (g_panel.file_cursor >= g_sd_count) {
+        g_panel.file_cursor = 0;   /* defensive */
+      }
+      {
+        ui_action_t a;
+        memset(&a, 0, sizeof(a));
+        a.kind    = UI_ACTION_SD_OPEN;
+        a.sd_name = g_sd_files[g_panel.file_cursor];
+        ui_emit_action(ui, &a);
+        /* Store the filename for the RUN screen */
+        strncpy(g_panel.run_name, a.sd_name, sizeof(g_panel.run_name) - 1);
+        g_panel.run_name[sizeof(g_panel.run_name) - 1] = '\0';
+        g_panel.run_state   = 1;   /* assume RUNNING on emit */
+        g_panel.run_percent = 0;
+        ui->mode  = UI_MODE_RUN;
+        ui->dirty = true;
+      }
+      break;
+    default:
+      break;
+  }
 }
 
 static void file_draw(ui_t *ui)
 {
   ui_draw_rect(ui, 0, UI_PANEL_STATUSBAR_H, UI_PANEL_SCREEN_W - 1,
                UI_PANEL_SCREEN_H - 1, UI_COLOR_BLACK);
-  ui_draw_text(ui, 6, (int16_t)(UI_PANEL_STATUSBAR_H + 12), "SD file browser");
-  ui_draw_text(ui, 6, (int16_t)(UI_PANEL_STATUSBAR_H + 30), "(P3 - pending)");
+
+  if (!ui->status.sd_mounted) {
+    /* "No SD card" centered (10 chars * 6 = 59 px; x = (128-59)/2 = 34) */
+    ui_draw_text(ui, 34, (int16_t)(UI_PANEL_STATUSBAR_H + 60), "No SD card");
+    return;
+  }
+  if (g_sd_count == 0) {
+    /* "No files" centered (8 chars * 6 = 47 px; x = (128-47)/2 = 40) */
+    ui_draw_text(ui, 40, (int16_t)(UI_PANEL_STATUSBAR_H + 60), "No files");
+    return;
+  }
+
+  /* Build label pointers for p_draw_list */
+  const char *labels[UI_PANEL_SD_MAX];
+  for (uint8_t i = 0; i < g_sd_count; i++) {
+    labels[i] = g_sd_files[i];
+  }
+  /* Row height 16 px fits UI_PANEL_SD_MAX=8 rows in 144 px content area:
+     8 rows * 16 = 128 px, plus 8 px top margin + 8 px bottom = 144. */
+  p_draw_list(ui, g_panel.file_cursor, labels, g_sd_count, 16);
+
+  /* Footer hint */
+  ui_draw_text(ui, 6, (int16_t)(UI_PANEL_SCREEN_H - 10), "ENTER run");
+}
+
+/* ================= RUN (SD job progress screen, M5) ========================
+   Shows the running filename, a progress bar (grey track + green fill scaled by
+   sd_run_percent), the percent as text, and the state word. ENTER emits
+   SD_STOP and returns to the file browser. */
+static void run_on_event(ui_t *ui, const ui_event_t *ev)
+{
+  if (ev->key == P_KEY_ENTER) {
+    ui_action_t a;
+    memset(&a, 0, sizeof(a));
+    a.kind = UI_ACTION_SD_STOP;
+    ui_emit_action(ui, &a);
+    ui->mode  = UI_MODE_FILE;
+    ui->dirty = true;
+  }
+}
+
+static const char *p_run_state_word(uint8_t state)
+{
+  switch (state) {
+    case 1:  return "Running";
+    case 2:  return "Done";
+    case 3:  return "Stopped";
+    case 4:  return "Error";
+    default: return "Idle";
+  }
+}
+
+static void run_draw(ui_t *ui)
+{
+  ui_draw_rect(ui, 0, UI_PANEL_STATUSBAR_H, UI_PANEL_SCREEN_W - 1,
+               UI_PANEL_SCREEN_H - 1, UI_COLOR_BLACK);
+
+  /* Mirror the status fields for dirty-rect signature tracking */
+  g_panel.run_state   = ui->status.sd_run_state;
+  g_panel.run_percent = ui->status.sd_run_percent;
+
+  int16_t y = (int16_t)(UI_PANEL_STATUSBAR_H + 12);
+
+  /* Filename (up to 11 chars) */
+  ui_draw_text(ui, 6, y, g_panel.run_name);
+  y = (int16_t)(y + 16);
+
+  /* State word */
+  ui_draw_text(ui, 6, y, p_run_state_word(g_panel.run_state));
+  y = (int16_t)(y + 16);
+
+  /* Percent text (integer only — p_fmt_fixed for safety, though uint8_t is
+     already integer; use snprintf for the "%" suffix) */
+  {
+    char buf[16];
+    uint8_t pct = g_panel.run_percent;
+    if (pct > 100) { pct = 100; }
+    snprintf(buf, sizeof(buf), "%u%%", (unsigned)pct);
+    ui_draw_text(ui, 6, y, buf);
+  }
+  y = (int16_t)(y + 18);
+
+  /* Progress bar: track (grey) + fill (green) scaled by percent.
+     Bar spans x=6..121 (116 px wide), 10 px tall. */
+  {
+    const int16_t bar_x0 = 6;
+    const int16_t bar_w  = 116;
+    const int16_t bar_y0 = y;
+    const int16_t bar_h  = 10;
+    uint8_t pct = g_panel.run_percent;
+    if (pct > 100) { pct = 100; }
+    /* Track */
+    ui_draw_rect(ui, (uint16_t)bar_x0, (uint16_t)bar_y0,
+                 (uint16_t)(bar_x0 + bar_w - 1), (uint16_t)(bar_y0 + bar_h - 1),
+                 UI_COLOR_GREY);
+    /* Fill */
+    int16_t fill_w = (int16_t)((uint32_t)bar_w * (uint32_t)pct / 100u);
+    if (fill_w > 0) {
+      ui_draw_rect(ui, (uint16_t)bar_x0, (uint16_t)bar_y0,
+                   (uint16_t)(bar_x0 + fill_w - 1),
+                   (uint16_t)(bar_y0 + bar_h - 1),
+                   UI_COLOR_GREEN);
+    }
+  }
+
+  /* Footer hint */
+  ui_draw_text(ui, 6, (int16_t)(UI_PANEL_SCREEN_H - 10), "ENTER stop");
 }
 
 /* ================= TOOLS stub (ATC, compile-gated) ======================= */
@@ -1215,6 +1365,7 @@ static void p_on_event(ui_t *ui, const ui_event_t *ev)
     case UI_MODE_PREPARE:  prepare_on_event(ui, ev);  break;
     case UI_MODE_SETTINGS: settings_on_event(ui, ev); break;
     case UI_MODE_FILE:     file_on_event(ui, ev);     break;
+    case UI_MODE_RUN:      run_on_event(ui, ev);      break;
     case UI_MODE_ALARM:    alarm_on_event(ui, ev);    break;
 #if UI_ENABLE_ATC
     case UI_MODE_TOOLS:    tools_on_event(ui, ev);    break;
@@ -1239,21 +1390,33 @@ static uint32_t p_jog_signature(const ui_t *ui)
        | ((uint32_t)(ui->status.sd_inserted & 1u)   << 14);
 }
 
-/* Render inputs for the non-JOG repaint skip: the ONLY status fields any
-   non-JOG page draws — the shared status bar (limit_pins / alarm /
-   sd_inserted) + the MENU context tile (homed) + the ALARM overlay cause
-   (estop_pressed). WPos is excluded on purpose (only JOG renders it, via its
-   own fast path); mpos/wco/mstate/feed/spindle/override are rendered by no
-   page at all. g_panel is excluded because it only changes in key handlers
-   (p_on_event invalidates the baseline). Any change in these five fields
-   forces a full repaint — the screen can never go stale. */
+/* Render inputs for the non-JOG repaint skip: the status fields any non-JOG
+   page draws — the shared status bar (limit_pins / alarm / sd_inserted) +
+   the MENU context tile (homed) + the ALARM overlay cause (estop_pressed) +
+   the FILE/RUN screens (sd_mounted / sd_run_state / sd_run_percent). WPos is
+   excluded on purpose (only JOG renders it, via its own fast path);
+   mpos/wco/mstate/feed/spindle/override are rendered by no page at all.
+   g_panel is excluded because it only changes in key handlers (p_on_event
+   invalidates the baseline). Any change in these fields forces a full repaint
+   — the screen can never go stale. Bit layout (uint32_t, no overflow):
+     bits 0..2  : limit_pins (3 bits)
+     bit  3     : alarm
+     bit  4     : sd_inserted
+     bit  5     : homed
+     bit  6     : estop_pressed
+     bit  7     : sd_mounted
+     bits 8..15 : sd_run_state (8 bits, 0..255 but really 0..4)
+     bits 16..23: sd_run_percent (8 bits, 0..100)                          */
 static uint32_t p_nonjog_sig(const ui_t *ui)
 {
-  return ((uint32_t)(ui->status.limit_pins   & 0x7u))
-       | ((uint32_t)(ui->status.alarm        & 1u) << 3)
-       | ((uint32_t)(ui->status.sd_inserted  & 1u) << 4)
-       | ((uint32_t)(ui->status.homed        & 1u) << 5)
-       | ((uint32_t)(ui->status.estop_pressed & 1u) << 6);
+  return ((uint32_t)(ui->status.limit_pins     & 0x7u))
+       | ((uint32_t)(ui->status.alarm          & 1u)   <<  3)
+       | ((uint32_t)(ui->status.sd_inserted    & 1u)   <<  4)
+       | ((uint32_t)(ui->status.homed          & 1u)   <<  5)
+       | ((uint32_t)(ui->status.estop_pressed  & 1u)   <<  6)
+       | ((uint32_t)(ui->status.sd_mounted     & 1u)   <<  7)
+       | ((uint32_t)(ui->status.sd_run_state   & 0xFu) <<  8)
+       | ((uint32_t)(ui->status.sd_run_percent & 0x7Fu) << 16);
 }
 
 /* Repaint one DRO axis field: erase the old digits (black, matching the JOG
@@ -1310,6 +1473,7 @@ static void p_draw(ui_t *ui)
     case UI_MODE_PREPARE:  prepare_draw(ui);  break;
     case UI_MODE_SETTINGS: settings_draw(ui); break;
     case UI_MODE_FILE:     file_draw(ui);     break;
+    case UI_MODE_RUN:      run_draw(ui);      break;
     case UI_MODE_ALARM:    alarm_draw(ui);    break;
 #if UI_ENABLE_ATC
     case UI_MODE_TOOLS:    tools_draw(ui);    break;
@@ -1351,9 +1515,35 @@ void ui_panel3018_bind(ui_t *ui)
   ui_bind(ui, &k_panel_ops);
 }
 
+void ui_panel3018_set_files(ui_t *ui, const char *const *names, uint8_t count)
+{
+  if (count > UI_PANEL_SD_MAX) { count = UI_PANEL_SD_MAX; }
+  g_sd_count = count;
+  g_panel.file_cursor = 0;
+  for (uint8_t i = 0; i < count; i++) {
+    if (names != NULL && names[i] != NULL) {
+      strncpy(g_sd_files[i], names[i], P_SD_NAME_LEN - 1);
+      g_sd_files[i][P_SD_NAME_LEN - 1] = '\0';
+    } else {
+      g_sd_files[i][0] = '\0';
+    }
+  }
+  /* Clear any entries beyond count (defensive) */
+  for (uint8_t i = count; i < UI_PANEL_SD_MAX; i++) {
+    g_sd_files[i][0] = '\0';
+  }
+  if (ui != NULL) {
+    ui->dirty = true;
+  }
+  /* Invalidate the repaint-skip baseline so the next draw is a full repaint */
+  p_other_base_valid = false;
+}
+
 void ui_panel3018_reset(void)
 {
   memset(&g_panel, 0, sizeof(g_panel));
+  g_sd_count = 0;
+  memset(g_sd_files, 0, sizeof(g_sd_files));
   p_jog_base_valid = false;   /* dirty-rect baseline stale until next full JOG draw */
   g_panel.step_idx   = 1;      /* default 1 mm (k_steps_mm[1]) */
   g_panel.spindle_cw = true;   /* default CW */
