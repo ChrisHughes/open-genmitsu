@@ -388,7 +388,19 @@ static bool sd_mount_and_list(void)
   g_mount_deadline_cyc = 0;   /* disarm the watchdog (job reads are unbounded) */
   if (!ok) { return false; }
   g_sd_mounted = 1;
-  ui_panel3018_set_files(&g_ui, (const char *const *)g_sd_names, g_sd_count);
+  /* set_files() takes an array of string POINTERS, but g_sd_names is a 2-D char
+     array (inline 8.3 storage filled by sd_enum_cb), NOT an array of pointers.
+     Casting it to (const char *const *) made names[i] read 4 bytes of filename
+     TEXT as an address, which strncpy then dereferenced -> hard fault (owner bench
+     2026-12-15, card inserted: BFAR=0x4D4E4547 = "GENM", the first name's bytes).
+     Build the pointer array explicitly so names[i] is a real &g_sd_names[i]. */
+  {
+    const char *name_ptrs[UI_PANEL_SD_MAX];
+    uint8_t n = g_sd_count;
+    if (n > UI_PANEL_SD_MAX) { n = UI_PANEL_SD_MAX; }
+    for (uint8_t i = 0; i < n; i++) { name_ptrs[i] = g_sd_names[i]; }
+    ui_panel3018_set_files(&g_ui, name_ptrs, n);
+  }
   uart1_send_string("[sd] mounted, ");
   {
     char b[4]; uint8_t v = g_sd_count; uint8_t n = 0;
