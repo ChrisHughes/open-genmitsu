@@ -33,7 +33,9 @@ typedef struct {
 } sd_info_t;
 
 /* Initialize the card (SPI mode). Returns 0 on success, negative on failure
-   (SD_ERR_*). Leaves the SPI2 in the data-phase prescaler. */
+   (SD_ERR_*). ALWAYS leaves the SPI2 bus in the data-phase prescaler (SPI_PSC_8,
+   the LCD's clock) with the card deselected — on success AND on every failure
+   path — because the panel LCD shares this bus (see sd_gd32.c). */
 int sd_init(void);
 
 /* Fast hot-plug presence probe: CMD0-only, small budget (~1 ms with a card,

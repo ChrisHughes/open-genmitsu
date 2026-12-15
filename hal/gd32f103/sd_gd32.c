@@ -12,7 +12,10 @@
 
   Init clock is <= 400 kHz (SPI_PSC_128 = 281 kHz @ 36 MHz PCLK1) per the SD
   spec; we switch to the data-phase clock (SPI_PSC_8 = 4.5 MHz) once the card is
-  active. Read-only: no CMD24/25, no write path (spec 10 §4-item-9 boundary).
+  active. The panel LCD SHARES this bus, so sd_init() restores SPI_PSC_8 on EVERY
+  exit path — including the no-card / init-failure early returns (owner bench
+  2026-12-14: leaking the 281 kHz init clock made the LCD 16x slower).
+  Read-only: no CMD24/25, no write path (spec 10 §4-item-9 boundary).
 
   Part of open-genmitsu. GPLv3.
 */
@@ -32,6 +35,15 @@ static sd_info_t g_sd;
    compliant card) and makes a no-card probe fail fast (~0.6 s) — a
    prerequisite for probing SD presence at panel boot (uitest). */
 #define SD_RESP_TIMEOUT 0x400u
+
+/* Init-phase response wait: the SD spec guarantees a response start within
+   Ncr = 8 bytes. 64 is 8x that (very generous for any compliant card) and
+   keeps the bounded loops cheap: a no-card CMD0 probe fails in ~40 ms (was
+   ~0.6 s with the 0x400 budget) and a wedged card's ACMD41 power-up loop is
+   bounded to seconds, not minutes (owner bench 2026-12-14: boot-splash hang).
+   The READ path keeps the larger SD_RESP_TIMEOUT (the CMD17 data token /
+   busy-wait can legitimately be slower). */
+#define SD_INIT_RESP_TIMEOUT 0x40u
 
 /* Response wait with an explicit budget (the presence probe uses a smaller
    one so a no-card poll stays in the millisecond range). */
@@ -69,8 +81,8 @@ static uint8_t sd_cmd(uint8_t cmd, uint32_t arg, uint8_t crc)
    R1 or 0xFF. */
 static uint8_t sd_acmd41(uint32_t arg)
 {
-  sd_cmd(55, 0, sd_cmd_crc(55, 0));      /* CMD55 -> R1 (ignored) */
-  return sd_cmd(41, arg, sd_cmd_crc(41, arg));
+  sd_cmd_to(55, 0, sd_cmd_crc(55, 0), SD_INIT_RESP_TIMEOUT); /* CMD55 -> R1 (ignored) */
+  return sd_cmd_to(41, arg, sd_cmd_crc(41, arg), SD_INIT_RESP_TIMEOUT);
 }
 
 int sd_init(void)
@@ -90,10 +102,19 @@ int sd_init(void)
   /* CMD0 GO_IDLE_STATE until the card reports idle (R1 bit0 == 1). */
   int idle = 0;
   for (int i = 0; i < 20; i++) {
-    uint8_t r1 = sd_cmd(0, 0, sd_cmd_crc(0, 0));
+    uint8_t r1 = sd_cmd_to(0, 0, sd_cmd_crc(0, 0), SD_INIT_RESP_TIMEOUT);
     if (r1 != 0xFFu && (r1 & 0x01u)) { idle = 1; break; }
   }
-  if (!idle) { return SD_ERR_NOCARD; }
+  if (!idle) {
+    /* EVERY exit must hand the shared SPI2 bus back at the LCD's data-phase
+       clock. The panel LCD shares this bus (spi_gd32); leaving it at the
+       281 kHz init clock makes every LCD blit 16x slower (owner bench
+       2026-12-14: "UI 10-25x slower, renders pixel by pixel" with NO card
+       present — this no-card early return was the leak). */
+    spi2_set_psc(SPI_PSC_8);
+    spi2_cs(false);
+    return SD_ERR_NOCARD;
+  }
 
   /* CMD8 SEND_IF_COND (arg 0x1AA = 2.7-3.6V, check pattern 0xAA). A valid R7
      with check pattern 0xAA => the card understands CMD8 (SDHC/SDXC candidate;
@@ -113,16 +134,24 @@ int sd_init(void)
   }
 
   /* ACMD41 power-up loop: HCS=1 (arg bit30) for an SDHC candidate, else 0.
-     R1 bit0 == 0 => the card is ready (OCR valid). Up to ~1 s per the SD spec;
-     we cap the retry count generously (each round is a few hundred us at
-     281 kHz). */
+     R1 bit0 == 0 => the card is ready (OCR valid). The SD spec allows up to
+     ~1 s for power-up; with a present card each round is ~0.4 ms at 281 kHz,
+     so 2000 rounds covers a slow card's full window. The old 8000-round cap
+     with the 0x400 response budget could block the boot for MINUTES on a
+     wedged card (owner bench 2026-12-14: boot-splash hang); 2000 rounds with
+     the 64-byte init budget bounds the worst case to seconds. */
   uint32_t arg = g_sd.sdhc ? 0x40000000u : 0x00000000u;
   int powered = 0;
-  for (int i = 0; i < 8000; i++) {
+  for (int i = 0; i < 2000; i++) {
     uint8_t a = sd_acmd41(arg);
     if (a != 0xFFu && (a & 0x01u) == 0) { powered = 1; break; }
   }
-  if (!powered) { return SD_ERR_NOCARD; }
+  if (!powered) {
+    /* Restore the shared-bus LCD clock on this exit too (see the CMD0 note). */
+    spi2_set_psc(SPI_PSC_8);
+    spi2_cs(false);
+    return SD_ERR_NOCARD;
+  }
 
   if (g_sd.sdhc) {
     /* CMD58 READ_OCR: read the 4-byte OCR; CCS = OCR bit 30. */
