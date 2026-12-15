@@ -41,6 +41,7 @@
 typedef enum {
   SD_RUN_IDLE = 0,    /* not started                                        */
   SD_RUN_RUNNING,     /* feeding lines into the ring                        */
+  SD_RUN_PAUSED,      /* operator pause — feeding suspended, resume to go    */
   SD_RUN_DONE,        /* EOF reached; every line injected                   */
   SD_RUN_STOPPED,     /* operator stop requested                            */
   SD_RUN_ERROR        /* read error, or external halt (alarm / E-stop)      */
@@ -51,12 +52,14 @@ typedef enum {
      inject  <- serial_inject_line  (grbl RX ring — the host-input path)
      rx_free <- serial_get_rx_buffer_available (flow control)
      halt    <- alarm / E-stop / stop predicate (true => stop feeding now)
+     now_ms  <- a monotonic millisecond clock (elapsed-time display)
    `read` is required; the rest may be NULL (safe defaults in sd_run.c). */
 typedef struct {
   int  (*read)(void *user, uint8_t *buf, uint32_t len);
   void (*inject)(void *user, const char *line);
   int  (*rx_free)(void *user);
   bool (*halt)(void *user);
+  uint32_t (*now_ms)(void *user);
   void *user;
 } sd_run_io_t;
 
@@ -70,6 +73,9 @@ typedef struct {
   bool           read_error;   /* io.read returned < 0                      */
   bool           eof;          /* file fully consumed                       */
   bool           has_pending;  /* a line is read but not yet injected (ring full) */
+  uint32_t       start_ms;     /* monotonic ms at start (elapsed baseline)  */
+  uint32_t       pause_ms;     /* accumulated paused-out time (ms)          */
+  uint32_t       pause_start_ms; /* ms when the current pause began (0 = not paused) */
   char           line[SD_RUN_LINE_MAX];
   uint16_t       line_len;
   uint8_t        chunk[SD_RUN_CHUNK];
@@ -85,6 +91,15 @@ void sd_run_start(sd_run_t *r);
 
 /* Request a stop; the runner transitions to STOPPED on the next poll. */
 void sd_run_stop(sd_run_t *r);
+
+/* Suspend / resume feeding (RUNNING <-> PAUSED). Feeding is suspended while
+   paused; the elapsed clock excludes paused time. No-op in other states. */
+void sd_run_pause(sd_run_t *r);
+void sd_run_resume(sd_run_t *r);
+
+/* Milliseconds of active (non-paused) run time since start. 0 before start /
+   when no clock is injected. Call while polling for a live "counts up" readout. */
+uint32_t sd_run_elapsed_ms(const sd_run_t *r);
 
 /* Advance the job: feed as many lines as flow control allows. Call periodically
    (the glue drives this from the UI idle hook). Inspect sd_run_state() after. */

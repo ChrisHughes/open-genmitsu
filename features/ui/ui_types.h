@@ -48,7 +48,9 @@ typedef enum {
   UI_MODE_JOG,          /* Manual/DRO console (spec 19 §3b)                       */
   UI_MODE_PREPARE,      /* spindle / probe / zero / home / start (P2)             */
   UI_MODE_FILE,         /* SD browser (P3)                                        */
-  UI_MODE_RUN,          /* SD run: progress / hold / resume (P3)                  */
+  UI_MODE_RUN,          /* SD run: progress / time / coords / status (M5)         */
+  UI_MODE_CONFIRM,      /* SD job selected: name / size / start coords (M5)       */
+  UI_MODE_DONE,         /* SD job finished: time taken + REPEAT/EXIT (M5)         */
   UI_MODE_SETTINGS,     /* settings editor (P4)                                   */
   UI_MODE_TOOLS,        /* ATC tool-change page (compile-gated, UI_ENABLE_ATC)    */
   UI_MODE_ALARM,        /* modal alarm overlay + recovery (P2)                    */
@@ -108,6 +110,9 @@ typedef enum {
   UI_ACTION_HOME,        /* (no payload)  RECOVERY/op: $H homing — E-stop-checked in glue */
   UI_ACTION_SD_OPEN,     /* sd_name       -> open + run an SD G-code file (M5)  */
   UI_ACTION_SD_STOP,     /* (no payload)  -> stop the running SD job             */
+  UI_ACTION_SD_START,    /* sd_name       -> confirm + start the selected job    */
+  UI_ACTION_SD_REPEAT,   /* sd_name       -> restart the same job (DONE screen)  */
+  UI_ACTION_SD_EXIT,     /* (no payload)  -> leave the DONE screen               */
 } ui_action_kind_t;
 
 typedef enum { UI_RT_RESET = 0, UI_RT_FEED_HOLD } ui_realtime_t;
@@ -159,6 +164,10 @@ typedef struct {
   bool    sd_mounted;            /* SD card mounted + a file list is live (M5)   */
   uint8_t sd_run_state;          /* sd_run_state_t of the active SD job (M5)     */
   uint8_t sd_run_percent;        /* 0..100 progress of the active SD job         */
+  uint32_t sd_file_size;         /* selected/running file size, bytes (M5)       */
+  uint32_t sd_elapsed_s;         /* elapsed run seconds (counts up) (M5)         */
+  float   sd_start_pos[UI_AXIS_COUNT]; /* machine coords at job start (M5)      */
+  float   sd_cur_pos[UI_AXIS_COUNT];   /* live machine coords during a job (M5) */
 } ui_status_t;
 
 /* ---- render seam (spec 19 §2): injected draw primitives over drivers/st7735.

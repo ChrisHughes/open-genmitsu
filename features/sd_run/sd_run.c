@@ -66,7 +66,10 @@ void sd_run_init(sd_run_t *r, const sd_run_io_t *io, uint32_t file_size)
 void sd_run_start(sd_run_t *r)
 {
   if (r == NULL || r->state != SD_RUN_IDLE) { return; }
-  r->state = SD_RUN_RUNNING;
+  r->state          = SD_RUN_RUNNING;
+  r->start_ms       = (r->io.now_ms != NULL) ? r->io.now_ms(r->io.user) : 0u;
+  r->pause_ms       = 0u;
+  r->pause_start_ms = 0u;
 }
 
 void sd_run_stop(sd_run_t *r)
@@ -75,13 +78,47 @@ void sd_run_stop(sd_run_t *r)
   r->stop_req = true;
 }
 
-void sd_run_poll(sd_run_t *r)
+void sd_run_pause(sd_run_t *r)
 {
   if (r == NULL || r->state != SD_RUN_RUNNING) { return; }
+  r->state          = SD_RUN_PAUSED;
+  r->pause_start_ms = (r->io.now_ms != NULL) ? r->io.now_ms(r->io.user) : 0u;
+}
 
-  /* External halt (alarm / E-stop) wins — stop feeding, flag the error. */
+void sd_run_resume(sd_run_t *r)
+{
+  if (r == NULL || r->state != SD_RUN_PAUSED) { return; }
+  if (r->io.now_ms != NULL && r->pause_start_ms != 0u) {
+    r->pause_ms += (uint32_t)(r->io.now_ms(r->io.user) - r->pause_start_ms);
+  }
+  r->pause_start_ms = 0u;
+  r->state          = SD_RUN_RUNNING;
+}
+
+uint32_t sd_run_elapsed_ms(const sd_run_t *r)
+{
+  if (r == NULL || r->state == SD_RUN_IDLE || r->io.now_ms == NULL) { return 0u; }
+  uint32_t now = r->io.now_ms(r->io.user);
+  uint32_t paused = r->pause_ms;
+  if (r->pause_start_ms != 0u) {                 /* currently paused */
+    paused += (uint32_t)(now - r->pause_start_ms);
+  }
+  return (uint32_t)(now - r->start_ms) - paused;
+}
+
+void sd_run_poll(sd_run_t *r)
+{
+  if (r == NULL) { return; }
+  if (r->state != SD_RUN_RUNNING && r->state != SD_RUN_PAUSED) { return; }
+
+  /* External halt (alarm / E-stop) wins — stop feeding, flag the error. Checked
+     even while paused so a fault during a pause still surfaces. */
   if (r->io.halt != NULL && r->io.halt(r->io.user)) { r->state = SD_RUN_ERROR; return; }
   if (r->stop_req) { r->state = SD_RUN_STOPPED; return; }
+
+  /* Paused: feeding is suspended (the operator will resume). The elapsed clock
+     already excludes paused time (sd_run_elapsed_ms), so just hold here. */
+  if (r->state == SD_RUN_PAUSED) { return; }
 
   for (;;) {
     /* 1) A line is pending (read but the ring had no room): inject it the moment

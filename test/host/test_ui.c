@@ -797,7 +797,7 @@ int main(void)
     check(true, "SD browser: SELECT cycles without crash (wrap)");
   }
 
-  /* ---- Browser: ENTER emits SD_OPEN with correct name, navigates to RUN ---- */
+  /* ---- Browser: ENTER selects a file -> CONFIRM (no action yet) ---- */
   fresh_ui();
   {
     const char *files[] = { "PROBE.GCO", "CUT.GCO" };
@@ -810,14 +810,58 @@ int main(void)
     press(&g_ui, KEY_SELECT);            /* STATUS -> MENU */
     press(&g_ui, KEY_SELECT); press(&g_ui, KEY_SELECT); press(&g_ui, KEY_SELECT);
     press(&g_ui, KEY_BACK);              /* -> FILE */
-    check(ui_mode(&g_ui) == UI_MODE_FILE, "SD_OPEN test: in FILE mode");
+    check(ui_mode(&g_ui) == UI_MODE_FILE, "SD select test: in FILE mode");
     press(&g_ui, KEY_SELECT);            /* cursor 0 -> 1 (CUT.GCO) */
     g_nrec = 0;
-    press(&g_ui, KEY_BACK);              /* ENTER on CUT.GCO */
-    check(g_nrec == 1 && g_recs[0].kind == UI_ACTION_SD_OPEN &&
+    press(&g_ui, KEY_BACK);              /* ENTER on CUT.GCO -> CONFIRM */
+    check(g_nrec == 0, "SD select: browser ENTER emits no action (confirm first)");
+    check(ui_mode(&g_ui) == UI_MODE_CONFIRM, "SD select: ENTER navigates to CONFIRM");
+  }
+
+  /* ---- CONFIRM: Start emits SD_START with the selected name, -> RUN ---- */
+  fresh_ui();
+  {
+    const char *files[] = { "PROBE.GCO", "CUT.GCO" };
+    ui_panel3018_set_files(&g_ui, files, 2);
+    ui_status_t fs;
+    memset(&fs, 0, sizeof(fs));
+    fs.homed = true;
+    fs.sd_mounted = true;
+    fs.sd_file_size = 2048;
+    ui_set_status(&g_ui, &fs);
+    press(&g_ui, KEY_SELECT);            /* STATUS -> MENU */
+    press(&g_ui, KEY_SELECT); press(&g_ui, KEY_SELECT); press(&g_ui, KEY_SELECT);
+    press(&g_ui, KEY_BACK);              /* -> FILE */
+    press(&g_ui, KEY_SELECT);            /* cursor 0 -> 1 (CUT.GCO) */
+    press(&g_ui, KEY_BACK);              /* -> CONFIRM (cursor=Start) */
+    check(ui_mode(&g_ui) == UI_MODE_CONFIRM, "confirm: in CONFIRM mode");
+    g_nrec = 0;
+    press(&g_ui, KEY_BACK);              /* ENTER on Start */
+    check(g_nrec == 1 && g_recs[0].kind == UI_ACTION_SD_START &&
           strcmp(g_recs[0].sd_name, "CUT.GCO") == 0,
-          "SD browser: ENTER emits SD_OPEN with correct name");
-    check(ui_mode(&g_ui) == UI_MODE_RUN, "SD browser: ENTER navigates to RUN");
+          "confirm: Start emits SD_START with the selected name");
+    check(ui_mode(&g_ui) == UI_MODE_RUN, "confirm: Start navigates to RUN");
+  }
+
+  /* ---- CONFIRM: Back returns to FILE (no action) ---- */
+  fresh_ui();
+  {
+    const char *files[] = { "A.GCO" };
+    ui_panel3018_set_files(&g_ui, files, 1);
+    ui_status_t fs;
+    memset(&fs, 0, sizeof(fs));
+    fs.homed = true;
+    fs.sd_mounted = true;
+    ui_set_status(&g_ui, &fs);
+    press(&g_ui, KEY_SELECT); press(&g_ui, KEY_SELECT);
+    press(&g_ui, KEY_SELECT); press(&g_ui, KEY_SELECT);
+    press(&g_ui, KEY_BACK);              /* -> FILE */
+    press(&g_ui, KEY_BACK);              /* -> CONFIRM */
+    press(&g_ui, KEY_SELECT);            /* Start -> Back */
+    g_nrec = 0;
+    press(&g_ui, KEY_BACK);              /* ENTER on Back */
+    check(g_nrec == 0, "confirm: Back emits no action");
+    check(ui_mode(&g_ui) == UI_MODE_FILE, "confirm: Back returns to FILE");
   }
 
   /* ---- Browser gating: sd_mounted=false -> no emit ---- */
@@ -909,7 +953,8 @@ int main(void)
     press(&g_ui, KEY_SELECT);
     press(&g_ui, KEY_SELECT); press(&g_ui, KEY_SELECT); press(&g_ui, KEY_SELECT);
     press(&g_ui, KEY_BACK);              /* -> FILE */
-    press(&g_ui, KEY_BACK);              /* ENTER -> RUN */
+    press(&g_ui, KEY_BACK);              /* ENTER -> CONFIRM */
+    press(&g_ui, KEY_BACK);              /* Start -> RUN */
     check(ui_mode(&g_ui) == UI_MODE_RUN, "run: navigated to RUN");
     g_nrec = 0;
     press(&g_ui, KEY_BACK);              /* ENTER -> SD_STOP */
@@ -918,10 +963,46 @@ int main(void)
     check(ui_mode(&g_ui) == UI_MODE_FILE, "run: ENTER returns to FILE");
   }
 
-  /* ---- Run screen render: state words + percent + filename ---- */
+  /* ---- Run screen render: status words (RUN/IDLE/ERROR) + percent + filename ---- */
   fresh_ui();
   {
     const char *files[] = { "X.GCO" };
+    ui_panel3018_set_files(&g_ui, files, 1);
+    ui_status_t fs;
+    memset(&fs, 0, sizeof(fs));
+    fs.homed = true;
+    fs.sd_mounted = true;
+    fs.sd_file_size = 1536;
+    ui_set_status(&g_ui, &fs);
+    press(&g_ui, KEY_SELECT);
+    press(&g_ui, KEY_SELECT); press(&g_ui, KEY_SELECT); press(&g_ui, KEY_SELECT);
+    press(&g_ui, KEY_BACK);              /* -> FILE */
+    press(&g_ui, KEY_BACK);              /* ENTER -> CONFIRM */
+    press(&g_ui, KEY_BACK);              /* Start -> RUN */
+    check(ui_mode(&g_ui) == UI_MODE_RUN, "run render: in RUN mode");
+    fs.sd_run_state = 1; fs.sd_run_percent = 42; fs.sd_elapsed_s = 65;
+    ui_set_status(&g_ui, &fs);
+    g_text_dump[0] = '\0';
+    ui_draw(&g_ui);
+    check(strstr(g_text_dump, "RUN") != NULL, "run render: 'RUN' status");
+    check(strstr(g_text_dump, "42%") != NULL, "run render: '42%'");
+    check(strstr(g_text_dump, "X.GCO") != NULL, "run render: filename");
+    check(strstr(g_text_dump, "1.5K") != NULL, "run render: file size '1.5K'");
+    check(strstr(g_text_dump, "1:05") != NULL, "run render: elapsed '1:05'");
+    fs.sd_run_state = 2; fs.sd_run_percent = 100;
+    ui_set_status(&g_ui, &fs);
+    g_text_dump[0] = '\0'; ui_draw(&g_ui);
+    check(strstr(g_text_dump, "IDLE") != NULL, "run render: 'IDLE' (done)");
+    fs.sd_run_state = 4;
+    ui_set_status(&g_ui, &fs);
+    g_text_dump[0] = '\0'; ui_draw(&g_ui);
+    check(strstr(g_text_dump, "ERROR") != NULL, "run render: 'ERROR'");
+  }
+
+  /* ---- DONE screen: render + Repeat/Exit actions ---- */
+  fresh_ui();
+  {
+    const char *files[] = { "JOB.GCO" };
     ui_panel3018_set_files(&g_ui, files, 1);
     ui_status_t fs;
     memset(&fs, 0, sizeof(fs));
@@ -931,26 +1012,49 @@ int main(void)
     press(&g_ui, KEY_SELECT);
     press(&g_ui, KEY_SELECT); press(&g_ui, KEY_SELECT); press(&g_ui, KEY_SELECT);
     press(&g_ui, KEY_BACK);              /* -> FILE */
-    press(&g_ui, KEY_BACK);              /* ENTER -> RUN */
-    fs.sd_run_state = 1; fs.sd_run_percent = 42;
+    press(&g_ui, KEY_BACK);              /* -> CONFIRM */
+    press(&g_ui, KEY_BACK);              /* Start -> RUN */
+    /* Simulate the job finishing: DONE state -> glue routes to DONE screen. */
+    g_ui.mode = UI_MODE_DONE;
+    fs.sd_run_state = 2; fs.sd_elapsed_s = 125;
     ui_set_status(&g_ui, &fs);
     g_text_dump[0] = '\0';
     ui_draw(&g_ui);
-    check(strstr(g_text_dump, "Running") != NULL, "run render: 'Running'");
-    check(strstr(g_text_dump, "42%") != NULL, "run render: '42%'");
-    check(strstr(g_text_dump, "X.GCO") != NULL, "run render: filename");
-    fs.sd_run_state = 2; fs.sd_run_percent = 100;
+    check(strstr(g_text_dump, "Job complete") != NULL, "done render: 'Job complete'");
+    check(strstr(g_text_dump, "JOB.GCO") != NULL, "done render: filename");
+    check(strstr(g_text_dump, "2:05") != NULL, "done render: time taken '2:05'");
+    check(strstr(g_text_dump, "Repeat job") != NULL, "done render: 'Repeat job'");
+    check(strstr(g_text_dump, "Exit") != NULL, "done render: 'Exit'");
+    /* Repeat -> SD_REPEAT + RUN */
+    g_nrec = 0;
+    press(&g_ui, KEY_BACK);
+    check(g_nrec == 1 && g_recs[0].kind == UI_ACTION_SD_REPEAT &&
+          strcmp(g_recs[0].sd_name, "JOB.GCO") == 0,
+          "done: Repeat emits SD_REPEAT with the job name");
+    check(ui_mode(&g_ui) == UI_MODE_RUN, "done: Repeat navigates to RUN");
+  }
+
+  /* ---- DONE screen: Exit -> SD_EXIT + FILE ---- */
+  fresh_ui();
+  {
+    const char *files[] = { "J2.GCO" };
+    ui_panel3018_set_files(&g_ui, files, 1);
+    ui_status_t fs;
+    memset(&fs, 0, sizeof(fs));
+    fs.homed = true;
+    fs.sd_mounted = true;
     ui_set_status(&g_ui, &fs);
-    g_text_dump[0] = '\0'; ui_draw(&g_ui);
-    check(strstr(g_text_dump, "Done") != NULL, "run render: 'Done'");
-    fs.sd_run_state = 3;
+    press(&g_ui, KEY_SELECT);
+    press(&g_ui, KEY_SELECT); press(&g_ui, KEY_SELECT); press(&g_ui, KEY_SELECT);
+    press(&g_ui, KEY_BACK); press(&g_ui, KEY_BACK); press(&g_ui, KEY_BACK);
+    g_ui.mode = UI_MODE_DONE;
     ui_set_status(&g_ui, &fs);
-    g_text_dump[0] = '\0'; ui_draw(&g_ui);
-    check(strstr(g_text_dump, "Stopped") != NULL, "run render: 'Stopped'");
-    fs.sd_run_state = 4;
-    ui_set_status(&g_ui, &fs);
-    g_text_dump[0] = '\0'; ui_draw(&g_ui);
-    check(strstr(g_text_dump, "Error") != NULL, "run render: 'Error'");
+    press(&g_ui, KEY_SELECT);            /* Repeat -> Exit */
+    g_nrec = 0;
+    press(&g_ui, KEY_BACK);              /* ENTER on Exit */
+    check(g_nrec == 1 && g_recs[0].kind == UI_ACTION_SD_EXIT,
+          "done: Exit emits SD_EXIT");
+    check(ui_mode(&g_ui) == UI_MODE_FILE, "done: Exit returns to FILE");
   }
 
   printf("-- %d/%d checks passed --\n", g_checks - g_fail, g_checks);

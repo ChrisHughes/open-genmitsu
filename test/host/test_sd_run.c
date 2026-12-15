@@ -57,9 +57,13 @@ static void mock_inject(void *user, const char *line)
 static int  mock_rx_free(void *user) { (void)user; return 128 - g_ring_used; }
 static bool mock_halt(void *user)    { (void)user; return g_halt; }
 
+/* Mock monotonic millisecond clock (advances only when a test says so). */
+static uint32_t g_now_ms;
+static uint32_t mock_now_ms(void *user) { (void)user; return g_now_ms; }
+
 static const sd_run_io_t g_io = {
   .read = mock_read, .inject = mock_inject,
-  .rx_free = mock_rx_free, .halt = mock_halt, .user = NULL,
+  .rx_free = mock_rx_free, .halt = mock_halt, .now_ms = mock_now_ms, .user = NULL,
 };
 
 static void ring_drain(void) { g_ring_used = 0; }   /* simulate grbl consuming the ring */
@@ -71,6 +75,7 @@ static sd_run_t *run_start(const char *s)
   g_file_len = (uint32_t)strlen(s);
   memcpy(g_file, s, g_file_len);
   g_file_pos = 0; g_read_rc = 0; g_nlines = 0; g_ring_used = 0; g_halt = false;
+  g_now_ms = 1000u;   /* non-zero clock baseline (0 is the "not paused" sentinel) */
   for (int i = 0; i < 64; i++) { g_lines[i][0] = '\0'; }
   sd_run_init(&r, &g_io, g_file_len);
   sd_run_start(&r);
@@ -218,6 +223,51 @@ static void test_idle_noop(void)
   CHECK(sd_run_state(&r) == SD_RUN_RUNNING, "idle: re-start no-op");
 }
 
+static void test_pause_resume(void)
+{
+  /* Ring held full so the first line stays pending; pause/resume the job. */
+  sd_run_t *r = run_start("G1 X1\nG1 Y2\n");
+  g_ring_used = 128;                 /* nothing fits -> first line held */
+  sd_run_poll(r);
+  CHECK(sd_run_state(r) == SD_RUN_RUNNING, "pause: running while held");
+  sd_run_pause(r);
+  CHECK(sd_run_state(r) == SD_RUN_PAUSED, "pause: RUNNING -> PAUSED");
+  ring_drain();                      /* free the ring — still paused */
+  sd_run_poll(r);
+  CHECK(g_nlines == 0, "pause: nothing fed while paused");
+  CHECK(sd_run_state(r) == SD_RUN_PAUSED, "pause: stays PAUSED after poll");
+  sd_run_resume(r);
+  CHECK(sd_run_state(r) == SD_RUN_RUNNING, "resume: PAUSED -> RUNNING");
+  sd_run_poll(r);
+  CHECK(g_nlines == 2, "resume: feeding resumes after resume");
+  CHECK(sd_run_state(r) == SD_RUN_DONE, "resume: DONE");
+}
+
+static void test_elapsed(void)
+{
+  sd_run_t *r = run_start("G1 X1\n");
+  g_ring_used = 128;                 /* hold the line so we control time cleanly */
+  CHECK(sd_run_elapsed_ms(r) == 0u, "elapsed: 0 at start");
+  g_now_ms += 5000u;                 /* 5 s of run time */
+  CHECK(sd_run_elapsed_ms(r) == 5000u, "elapsed: counts up with the clock");
+  sd_run_pause(r);
+  g_now_ms += 3000u;                 /* 3 s paused — must NOT count */
+  CHECK(sd_run_elapsed_ms(r) == 5000u, "elapsed: frozen while paused");
+  sd_run_resume(r);
+  g_now_ms += 2000u;                 /* 2 s more running */
+  CHECK(sd_run_elapsed_ms(r) == 7000u, "elapsed: resumes counting (5+2, pause excluded)");
+}
+
+static void test_pause_halt_still_errors(void)
+{
+  sd_run_t *r = run_start("G1 X1\n");
+  g_ring_used = 128;
+  sd_run_pause(r);
+  g_halt = true;                     /* E-stop / alarm during a pause */
+  sd_run_poll(r);
+  CHECK(sd_run_state(r) == SD_RUN_ERROR, "pause-halt: ERROR even while paused");
+}
+
 int main(void)
 {
   test_basic();
@@ -232,6 +282,9 @@ int main(void)
   test_halt_alarm();
   test_read_error();
   test_idle_noop();
+  test_pause_resume();
+  test_elapsed();
+  test_pause_halt_still_errors();
   printf("-- %d/%d checks passed --\n", g_checks - g_failed, g_checks);
   return g_failed ? 1 : 0;
 }

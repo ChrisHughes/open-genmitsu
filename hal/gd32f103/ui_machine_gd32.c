@@ -210,7 +210,13 @@ static char          g_sd_names[UI_PANEL_SD_MAX][SD_NAME_MAX]; /* root file list
 static uint8_t       g_sd_count;
 static sdfat_file_t  g_fh;             /* the open job file (valid while running)    */
 static sd_run_t      g_run;            /* the job-run engine                         */
-static bool          g_run_active;     /* a job is feeding (RUNNING)                 */
+static bool          g_run_active;     /* a job is feeding (RUNNING/PAUSED)          */
+static uint32_t      g_sd_file_size;   /* selected/running file size (status field)  */
+static char          g_sd_sel_name[SD_NAME_MAX]; /* selected file name (for CONFIRM) */
+static float         g_sd_start_pos[3];/* machine coords captured at job start       */
+static uint32_t      g_sd_last_elapsed;/* last elapsed_s published (change detection)*/
+static bool          g_sd_done_seen;   /* DONE edge already routed to the DONE screen*/
+static bool          g_sd_error_seen;  /* ERROR edge already routed (stop -> browser)*/
 
 /* sd_fat disk-read callback: read `count` consecutive 512-B sectors via sd_gd32. */
 static int sd_disk_read(uint32_t sector, uint8_t *buf, uint32_t count)
@@ -227,6 +233,25 @@ static int  sd_run_rxfree_cb(void *user)
 { (void)user; return (int)serial_get_rx_buffer_available(); }
 static bool sd_run_halt_cb(void *user)
 { (void)user; return (g_st.alarm || p_estop_pressed()); }
+
+/* Monotonic ms clock for the run engine's elapsed time. The DWT cycle counter
+   (already running for the UI timebase) is the cheapest monotonic source:
+   ms = cycles / (CPU_MHz * 1000). Core runs at 72 MHz (SystemInit HSE->PLL). */
+static uint32_t sd_now_ms_cb(void *user)
+{
+  (void)user;
+  return (uint32_t)(DWT_CYCCNT_REG / 72000u);
+}
+
+/* Machine position in mm (report.c formula: steps / steps_per_mm), for the
+   CONFIRM "starting coordinates" + RUN "current coordinates" readouts. */
+static void sd_machine_pos_mm(float out[3])
+{
+  for (int i = 0; i < 3; i++) {
+    float spm = settings.steps_per_mm[i];
+    out[i] = (spm > 0.0f) ? ((float)sys_position[i] / spm) : 0.0f;
+  }
+}
 
 /* Root-dir enumeration callback: copy each visible file's 8.3 name into the list. */
 static int sd_enum_cb(const char *name, uint32_t size, void *user)
@@ -269,7 +294,9 @@ static bool sd_mount_and_list(void)
   return true;
 }
 
-/* Open + start a job (UI_ACTION_SD_OPEN from the browser). */
+/* Open + start a job (UI_ACTION_SD_START / SD_REPEAT). Captures the file size
+   (RUN/CONFIRM screens) + the machine's starting coordinates (CONFIRM readout)
+   and wires the DWT clock for the elapsed-time counter. */
 static void sd_open_start(const char *name)
 {
   if (!g_sd_mounted || name == NULL) {
@@ -282,11 +309,18 @@ static void sd_open_start(const char *name)
   }
   sd_run_io_t io = {
     .read = sd_run_read_cb, .inject = sd_run_inject_cb,
-    .rx_free = sd_run_rxfree_cb, .halt = sd_run_halt_cb, .user = NULL,
+    .rx_free = sd_run_rxfree_cb, .halt = sd_run_halt_cb,
+    .now_ms = sd_now_ms_cb, .user = NULL,
   };
   sd_run_init(&g_run, &io, g_fh.size);
   sd_run_start(&g_run);
-  g_run_active = true;
+  g_run_active   = true;
+  g_sd_file_size = g_fh.size;
+  g_sd_done_seen = false;
+  g_sd_error_seen = false;
+  sd_machine_pos_mm(g_sd_start_pos);   /* starting coordinates (CONFIRM) */
+  strncpy(g_sd_sel_name, name, SD_NAME_MAX - 1);
+  g_sd_sel_name[SD_NAME_MAX - 1] = '\0';
   uart1_send_string("[sd] run: ");
   uart1_send_string(name);
   uart1_send_string(" (");
@@ -312,12 +346,28 @@ static void sd_run_service(void)
   if (!g_run_active) { return; }
   sd_run_poll(&g_run);
   sd_run_state_t st = sd_run_state(&g_run);
-  if (st != SD_RUN_RUNNING) {
+  /* PAUSED keeps the job active (the operator may resume); only a terminal
+     state (DONE / STOPPED / ERROR) ends it. */
+  if (st != SD_RUN_RUNNING && st != SD_RUN_PAUSED) {
     g_run_active = false;
     uart1_send_string("[sd] run ended: ");
     uart1_send_string(st == SD_RUN_DONE    ? "done"   :
                       st == SD_RUN_STOPPED ? "stopped" : "error");
     uart1_send_string("\r\n");
+    /* Route the panel to the right screen on the terminal edge (once):
+       DONE -> the completed screen (time taken + REPEAT/EXIT);
+       STOPPED/ERROR -> back to the browser (the operator stopped / faulted). */
+    if (st == SD_RUN_DONE && !g_sd_done_seen) {
+      g_sd_done_seen = true;
+      g_ui.mode  = UI_MODE_DONE;
+      g_ui.dirty = true;
+    } else if ((st == SD_RUN_STOPPED || st == SD_RUN_ERROR) && !g_sd_error_seen) {
+      g_sd_error_seen = true;
+      if (g_ui.mode == UI_MODE_RUN) {
+        g_ui.mode  = UI_MODE_FILE;
+        g_ui.dirty = true;
+      }
+    }
   }
 }
 
@@ -366,11 +416,17 @@ static void refresh_status(void)
 
   /* SD-run status (M5): the adapter copies sd_inserted/homed but knows nothing
      of the SD-run fields — set them here so the panel's file browser (sd_mounted)
-     and run screen (sd_run_state / sd_run_percent) see live state. The memcmp
-     change-detect below still catches any change, so the screen refreshes. */
-  g_st.sd_mounted   = (uint8_t)g_sd_mounted;
-  g_st.sd_run_state = (uint8_t)(g_run_active ? sd_run_state(&g_run) : SD_RUN_IDLE);
+     and run/confirm/done screens (size / elapsed / coords / progress / state)
+     see live state. The memcmp change-detect below still catches any change, so
+     the screen refreshes (the elapsed clock ticks ~1/s -> the RUN screen's
+     counting time repaints). */
+  g_st.sd_mounted     = (uint8_t)g_sd_mounted;
+  g_st.sd_run_state   = (uint8_t)(g_run_active ? sd_run_state(&g_run) : SD_RUN_IDLE);
   g_st.sd_run_percent = (uint8_t)(g_run_active ? sd_run_percent(&g_run) : 0u);
+  g_st.sd_file_size   = g_sd_file_size;
+  g_st.sd_elapsed_s   = (uint32_t)(sd_run_elapsed_ms(&g_run) / 1000u);
+  for (int i = 0; i < 3; i++) { g_st.sd_start_pos[i] = g_sd_start_pos[i]; }
+  sd_machine_pos_mm(g_st.sd_cur_pos);   /* live machine coords (RUN readout) */
 
   /* Keep the motion gate's lockout in lockstep with the alarm we show the
      operator (grbl STATE_ALARM OR physical E-stop, computed above). The panel
@@ -769,14 +825,19 @@ static void on_action(void *user, const ui_action_t *a)
   }
 
   /* SD-run actions (M5): handled here, not via the adapter (the adapter maps
-     grbl G-code/realtime; SD open/stop drive the sd_run engine instead). The
-     panel browser already gated SD_OPEN on sd_mounted + !alarm. */
-  if (a->kind == UI_ACTION_SD_OPEN) {
+     grbl G-code/realtime; SD start/stop/repeat drive the sd_run engine). The
+     panel CONFIRM screen already gated START on sd_mounted + !alarm. */
+  if (a->kind == UI_ACTION_SD_START || a->kind == UI_ACTION_SD_REPEAT) {
     sd_open_start(a->sd_name);
     return;
   }
   if (a->kind == UI_ACTION_SD_STOP) {
     sd_stop_req();
+    return;
+  }
+  if (a->kind == UI_ACTION_SD_EXIT) {
+    /* Leave the DONE screen: clear the job so the next START is a fresh open. */
+    g_run_active = false;
     return;
   }
 

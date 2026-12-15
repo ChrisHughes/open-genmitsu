@@ -44,6 +44,8 @@ typedef struct {
   bool    spindle_cw;       /* spindle direction (reverse gate only)          */
   uint8_t run_state;        /* mirrored ui->status.sd_run_state for RUN screen */
   uint8_t run_percent;      /* mirrored ui->status.sd_run_percent for RUN screen */
+  uint8_t confirm_cursor;   /* CONFIRM screen: 0=Start, 1=Back                 */
+  uint8_t done_cursor;      /* DONE screen: 0=Repeat, 1=Exit                   */
   char    run_name[P_SD_NAME_LEN]; /* filename of the active SD job */
   ui_settings_t settings;   /* the five machine settings                      */
 } ui_panel_state_t;
@@ -299,6 +301,8 @@ static const char *p_page_label(ui_mode_t mode)
     case UI_MODE_PREPARE:  return "Prepare";
     case UI_MODE_FILE:     return "File";
     case UI_MODE_RUN:      return "Run";
+    case UI_MODE_CONFIRM:  return "Confirm";
+    case UI_MODE_DONE:     return "Done";
     case UI_MODE_SETTINGS: return "Settings";
     case UI_MODE_TOOLS:    return "Tools";
     case UI_MODE_ALARM:    return "Alarm";
@@ -1089,17 +1093,13 @@ static void file_on_event(ui_t *ui, const ui_event_t *ev)
         g_panel.file_cursor = 0;   /* defensive */
       }
       {
-        ui_action_t a;
-        memset(&a, 0, sizeof(a));
-        a.kind    = UI_ACTION_SD_OPEN;
-        a.sd_name = g_sd_files[g_panel.file_cursor];
-        ui_emit_action(ui, &a);
-        /* Store the filename for the RUN screen */
-        strncpy(g_panel.run_name, a.sd_name, sizeof(g_panel.run_name) - 1);
+        /* Capture the selection for the CONFIRM screen (name + size + start
+           coords come from the status snapshot the glue fills). */
+        strncpy(g_panel.run_name, g_sd_files[g_panel.file_cursor],
+                sizeof(g_panel.run_name) - 1);
         g_panel.run_name[sizeof(g_panel.run_name) - 1] = '\0';
-        g_panel.run_state   = 1;   /* assume RUNNING on emit */
-        g_panel.run_percent = 0;
-        ui->mode  = UI_MODE_RUN;
+        g_panel.confirm_cursor = 0;    /* default to Start */
+        ui->mode  = UI_MODE_CONFIRM;
         ui->dirty = true;
       }
       break;
@@ -1137,10 +1137,101 @@ static void file_draw(ui_t *ui)
   ui_draw_text(ui, 6, (int16_t)(UI_PANEL_SCREEN_H - 10), "ENTER run");
 }
 
-/* ================= RUN (SD job progress screen, M5) ========================
-   Shows the running filename, a progress bar (grey track + green fill scaled by
-   sd_run_percent), the percent as text, and the state word. ENTER emits
-   SD_STOP and returns to the file browser. */
+/* ================= SD helpers (M5 job flow) ==============================
+   Human-readable size ("1.2K" / "3.4M") and elapsed time ("M:SS"). Integer
+   only (newlib-nano drops %f). Coordinates use p_fmt_fixed (2 decimals). */
+static void p_fmt_size(char *buf, size_t n, uint32_t bytes)
+{
+  if (buf == NULL || n == 0) { return; }
+  if (bytes < 1024u) {
+    snprintf(buf, n, "%uB", (unsigned)bytes);
+  } else if (bytes < 1024u * 1024u) {
+    unsigned kb10 = (unsigned)((bytes + 51u) / 102u);   /* KB * 10, rounded */
+    snprintf(buf, n, "%u.%uK", kb10 / 10u, kb10 % 10u);
+  } else {
+    unsigned mb10 = (unsigned)((bytes / 1024u / 102u + 5u) / 10u); /* MB * 10 */
+    snprintf(buf, n, "%u.%uM", mb10 / 10u, mb10 % 10u);
+  }
+}
+
+static void p_fmt_elapsed(char *buf, size_t n, uint32_t sec)
+{
+  if (buf == NULL || n == 0) { return; }
+  snprintf(buf, n, "%u:%02u", (unsigned)(sec / 60u), (unsigned)(sec % 60u));
+}
+
+static void p_fmt_axis(char *buf, size_t n, char axis_letter, float v)
+{
+  char num[16];
+  p_fmt_fixed(num, sizeof(num), v, 2);
+  snprintf(buf, n, "%c %s", axis_letter, num);
+}
+
+/* ================= CONFIRM (job selected, M5) =============================
+   Shows the selected file's name, size, and the machine's starting coordinates,
+   with [Start | Back]. SELECT toggles; ENTER activates: Start emits SD_START
+   (glue opens + runs the job) and goes to RUN; Back returns to the browser. */
+#define P_CONFIRM_COUNT 2
+static const char *const k_confirm_labels[P_CONFIRM_COUNT] = { "Start", "Back" };
+
+static void confirm_on_event(ui_t *ui, const ui_event_t *ev)
+{
+  switch (ev->key) {
+    case P_KEY_SELECT:
+      g_panel.confirm_cursor =
+        (uint8_t)((g_panel.confirm_cursor + 1) % P_CONFIRM_COUNT);
+      ui->dirty = true;
+      break;
+    case P_KEY_ENTER:
+      if (g_panel.confirm_cursor == 0) {          /* Start */
+        ui_action_t a;
+        memset(&a, 0, sizeof(a));
+        a.kind    = UI_ACTION_SD_START;
+        a.sd_name = g_panel.run_name;
+        ui_emit_action(ui, &a);
+        ui->mode  = UI_MODE_RUN;
+        ui->dirty = true;
+      } else {                                     /* Back */
+        ui->mode  = UI_MODE_FILE;
+        ui->dirty = true;
+      }
+      break;
+    default:
+      break;
+  }
+}
+
+static void confirm_draw(ui_t *ui)
+{
+  ui_draw_rect(ui, 0, UI_PANEL_STATUSBAR_H, UI_PANEL_SCREEN_W - 1,
+               UI_PANEL_SCREEN_H - 1, UI_COLOR_BLACK);
+  int16_t y = (int16_t)(UI_PANEL_STATUSBAR_H + 10);
+
+  ui_draw_text(ui, 6, y, g_panel.run_name);          /* file name */
+  y = (int16_t)(y + 15);
+  {
+    char sz[12], buf[24];
+    p_fmt_size(sz, sizeof(sz), ui->status.sd_file_size);
+    snprintf(buf, sizeof(buf), "Size: %s", sz);
+    ui_draw_text(ui, 6, y, buf);
+  }
+  y = (int16_t)(y + 15);
+  {
+    char ax[20];
+    for (uint8_t a = 0; a < UI_AXIS_COUNT; a++) {
+      p_fmt_axis(ax, sizeof(ax), (char)('X' + a), ui->status.sd_start_pos[a]);
+      ui_draw_text(ui, 6, y, ax);
+      y = (int16_t)(y + 14);
+    }
+  }
+  y = (int16_t)(y + 4);
+  p_draw_list(ui, g_panel.confirm_cursor, k_confirm_labels, P_CONFIRM_COUNT, 15);
+}
+/* ================= RUN (SD job progress screen, M5) =======================
+   Shows: file name, file size, processing time (counts up), current machine
+   coordinates, a progress bar, and the machine status (RUN/IDLE/ERROR). ENTER
+   emits SD_STOP and returns to the browser. The glue updates the status fields
+   (elapsed / coords / percent / state) every poll, so this redraws live. */
 static void run_on_event(ui_t *ui, const ui_event_t *ev)
 {
   if (ev->key == P_KEY_ENTER) {
@@ -1153,14 +1244,16 @@ static void run_on_event(ui_t *ui, const ui_event_t *ev)
   }
 }
 
-static const char *p_run_state_word(uint8_t state)
+/* Machine-status word for the RUN screen (owner spec: RUN / IDLE / ERROR). */
+static const char *p_run_machine_status(uint8_t run_state)
 {
-  switch (state) {
-    case 1:  return "Running";
-    case 2:  return "Done";
-    case 3:  return "Stopped";
-    case 4:  return "Error";
-    default: return "Idle";
+  switch (run_state) {
+    case 1:  return "RUN";    /* SD_RUN_RUNNING */
+    case 2:  return "IDLE";   /* SD_RUN_DONE    */
+    case 3:  return "IDLE";   /* SD_RUN_STOPPED */
+    case 4:  return "ERROR";  /* SD_RUN_ERROR   */
+    case 5:  return "IDLE";   /* SD_RUN_PAUSED  */
+    default: return "IDLE";
   }
 }
 
@@ -1169,56 +1262,110 @@ static void run_draw(ui_t *ui)
   ui_draw_rect(ui, 0, UI_PANEL_STATUSBAR_H, UI_PANEL_SCREEN_W - 1,
                UI_PANEL_SCREEN_H - 1, UI_COLOR_BLACK);
 
-  /* Mirror the status fields for dirty-rect signature tracking */
   g_panel.run_state   = ui->status.sd_run_state;
   g_panel.run_percent = ui->status.sd_run_percent;
 
-  int16_t y = (int16_t)(UI_PANEL_STATUSBAR_H + 12);
-
-  /* Filename (up to 11 chars) */
-  ui_draw_text(ui, 6, y, g_panel.run_name);
-  y = (int16_t)(y + 16);
-
-  /* State word */
-  ui_draw_text(ui, 6, y, p_run_state_word(g_panel.run_state));
-  y = (int16_t)(y + 16);
-
-  /* Percent text (integer only — p_fmt_fixed for safety, though uint8_t is
-     already integer; use snprintf for the "%" suffix) */
+  int16_t y = (int16_t)(UI_PANEL_STATUSBAR_H + 8);
+  ui_draw_text(ui, 6, y, g_panel.run_name);          /* file name */
+  y = (int16_t)(y + 14);
   {
-    char buf[16];
-    uint8_t pct = g_panel.run_percent;
-    if (pct > 100) { pct = 100; }
-    snprintf(buf, sizeof(buf), "%u%%", (unsigned)pct);
+    char sz[12], buf[24];
+    p_fmt_size(sz, sizeof(sz), ui->status.sd_file_size);
+    snprintf(buf, sizeof(buf), "Size: %s", sz);
     ui_draw_text(ui, 6, y, buf);
   }
-  y = (int16_t)(y + 18);
-
-  /* Progress bar: track (grey) + fill (green) scaled by percent.
-     Bar spans x=6..121 (116 px wide), 10 px tall. */
+  y = (int16_t)(y + 14);
   {
-    const int16_t bar_x0 = 6;
-    const int16_t bar_w  = 116;
-    const int16_t bar_y0 = y;
-    const int16_t bar_h  = 10;
+    char t[12], buf[24];
+    p_fmt_elapsed(t, sizeof(t), ui->status.sd_elapsed_s);
+    snprintf(buf, sizeof(buf), "Time: %s", t);
+    ui_draw_text(ui, 6, y, buf);
+  }
+  y = (int16_t)(y + 14);
+  {
+    char ax[20];
+    for (uint8_t a = 0; a < UI_AXIS_COUNT; a++) {
+      p_fmt_axis(ax, sizeof(ax), (char)('X' + a), ui->status.sd_cur_pos[a]);
+      ui_draw_text(ui, 6, y, ax);
+      y = (int16_t)(y + 13);
+    }
+  }
+  ui_draw_text(ui, 6, y, p_run_machine_status(g_panel.run_state)); /* status */
+  y = (int16_t)(y + 15);
+  {
+    const int16_t bar_x0 = 6, bar_w = 116, bar_y0 = y, bar_h = 8;
     uint8_t pct = g_panel.run_percent;
     if (pct > 100) { pct = 100; }
-    /* Track */
     ui_draw_rect(ui, (uint16_t)bar_x0, (uint16_t)bar_y0,
                  (uint16_t)(bar_x0 + bar_w - 1), (uint16_t)(bar_y0 + bar_h - 1),
                  UI_COLOR_GREY);
-    /* Fill */
     int16_t fill_w = (int16_t)((uint32_t)bar_w * (uint32_t)pct / 100u);
     if (fill_w > 0) {
       ui_draw_rect(ui, (uint16_t)bar_x0, (uint16_t)bar_y0,
                    (uint16_t)(bar_x0 + fill_w - 1),
-                   (uint16_t)(bar_y0 + bar_h - 1),
-                   UI_COLOR_GREEN);
+                   (uint16_t)(bar_y0 + bar_h - 1), UI_COLOR_GREEN);
     }
+    char buf[8];
+    snprintf(buf, sizeof(buf), "%u%%", (unsigned)pct);
+    ui_draw_text(ui, 6, (int16_t)(bar_y0 + bar_h + 2), buf);
   }
-
-  /* Footer hint */
   ui_draw_text(ui, 6, (int16_t)(UI_PANEL_SCREEN_H - 10), "ENTER stop");
+}
+
+/* ================= DONE (job finished, M5) ================================
+   Completed status + time taken + [Repeat job | Exit]. SELECT toggles; ENTER
+   activates: Repeat emits SD_REPEAT (restart the same file) and goes to RUN;
+   Exit emits SD_EXIT and returns to the browser. */
+#define P_DONE_COUNT 2
+static const char *const k_done_labels[P_DONE_COUNT] = { "Repeat job", "Exit" };
+
+static void done_on_event(ui_t *ui, const ui_event_t *ev)
+{
+  switch (ev->key) {
+    case P_KEY_SELECT:
+      g_panel.done_cursor = (uint8_t)((g_panel.done_cursor + 1) % P_DONE_COUNT);
+      ui->dirty = true;
+      break;
+    case P_KEY_ENTER:
+      if (g_panel.done_cursor == 0) {              /* Repeat job */
+        ui_action_t a;
+        memset(&a, 0, sizeof(a));
+        a.kind    = UI_ACTION_SD_REPEAT;
+        a.sd_name = g_panel.run_name;
+        ui_emit_action(ui, &a);
+        ui->mode  = UI_MODE_RUN;
+        ui->dirty = true;
+      } else {                                     /* Exit */
+        ui_action_t a;
+        memset(&a, 0, sizeof(a));
+        a.kind = UI_ACTION_SD_EXIT;
+        ui_emit_action(ui, &a);
+        ui->mode  = UI_MODE_FILE;
+        ui->dirty = true;
+      }
+      break;
+    default:
+      break;
+  }
+}
+
+static void done_draw(ui_t *ui)
+{
+  ui_draw_rect(ui, 0, UI_PANEL_STATUSBAR_H, UI_PANEL_SCREEN_W - 1,
+               UI_PANEL_SCREEN_H - 1, UI_COLOR_BLACK);
+  int16_t y = (int16_t)(UI_PANEL_STATUSBAR_H + 12);
+  ui_draw_text(ui, 6, y, "Job complete");           /* completed headline */
+  y = (int16_t)(y + 16);
+  ui_draw_text(ui, 6, y, g_panel.run_name);         /* file name */
+  y = (int16_t)(y + 15);
+  {
+    char t[12], buf[24];
+    p_fmt_elapsed(t, sizeof(t), ui->status.sd_elapsed_s);
+    snprintf(buf, sizeof(buf), "Time: %s", t);
+    ui_draw_text(ui, 6, y, buf);
+  }
+  y = (int16_t)(y + 15 + 6);
+  p_draw_list(ui, g_panel.done_cursor, k_done_labels, P_DONE_COUNT, 15);
 }
 
 /* ================= TOOLS stub (ATC, compile-gated) ======================= */
@@ -1366,6 +1513,8 @@ static void p_on_event(ui_t *ui, const ui_event_t *ev)
     case UI_MODE_SETTINGS: settings_on_event(ui, ev); break;
     case UI_MODE_FILE:     file_on_event(ui, ev);     break;
     case UI_MODE_RUN:      run_on_event(ui, ev);      break;
+    case UI_MODE_CONFIRM:  confirm_on_event(ui, ev);  break;
+    case UI_MODE_DONE:     done_on_event(ui, ev);     break;
     case UI_MODE_ALARM:    alarm_on_event(ui, ev);    break;
 #if UI_ENABLE_ATC
     case UI_MODE_TOOLS:    tools_on_event(ui, ev);    break;
@@ -1405,8 +1554,10 @@ static uint32_t p_jog_signature(const ui_t *ui)
      bit  5     : homed
      bit  6     : estop_pressed
      bit  7     : sd_mounted
-     bits 8..15 : sd_run_state (8 bits, 0..255 but really 0..4)
-     bits 16..23: sd_run_percent (8 bits, 0..100)                          */
+     bits 8..15 : sd_run_state (8 bits, 0..5)
+     bits 16..23: sd_run_percent (8 bits, 0..100)
+     bits 24..31: sd_elapsed_s (low byte — the RUN screen's counting clock; the
+                  coarse 1 s tick forces the repaint, so a low byte is enough) */
 static uint32_t p_nonjog_sig(const ui_t *ui)
 {
   return ((uint32_t)(ui->status.limit_pins     & 0x7u))
@@ -1416,7 +1567,8 @@ static uint32_t p_nonjog_sig(const ui_t *ui)
        | ((uint32_t)(ui->status.estop_pressed  & 1u)   <<  6)
        | ((uint32_t)(ui->status.sd_mounted     & 1u)   <<  7)
        | ((uint32_t)(ui->status.sd_run_state   & 0xFu) <<  8)
-       | ((uint32_t)(ui->status.sd_run_percent & 0x7Fu) << 16);
+       | ((uint32_t)(ui->status.sd_run_percent & 0x7Fu) << 16)
+       | ((ui->status.sd_elapsed_s & 0xFFu) << 24);
 }
 
 /* Repaint one DRO axis field: erase the old digits (black, matching the JOG
@@ -1474,6 +1626,8 @@ static void p_draw(ui_t *ui)
     case UI_MODE_SETTINGS: settings_draw(ui); break;
     case UI_MODE_FILE:     file_draw(ui);     break;
     case UI_MODE_RUN:      run_draw(ui);      break;
+    case UI_MODE_CONFIRM:  confirm_draw(ui);  break;
+    case UI_MODE_DONE:     done_draw(ui);     break;
     case UI_MODE_ALARM:    alarm_draw(ui);    break;
 #if UI_ENABLE_ATC
     case UI_MODE_TOOLS:    tools_draw(ui);    break;
