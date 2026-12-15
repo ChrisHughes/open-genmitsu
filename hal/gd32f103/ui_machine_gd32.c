@@ -231,6 +231,14 @@ static bool          g_sd_error_seen;  /* ERROR edge already routed (stop -> bro
 static volatile uint32_t g_mount_deadline_cyc;
 #define SD_MOUNT_DEADLINE_MS  2000u   /* legit mount ~100 ms; 20x headroom */
 
+/* Deferred boot SD mount (owner bench 2026-12-14: card-present boot lockup).
+   The inline sd_mount_and_list() ran BEFORE grbl's reset loop, so any fault or
+   stall in the card-only FAT path froze the MCU with the splash up and no serial
+   (Default_Handler is a silent `b .`). Setting this flag lets the boot return,
+   the reset loop + idle hook come alive, and the idle hook run the mount ONCE on
+   its first poll — the panel is live regardless of the card. */
+static bool g_sd_mount_pending;
+
 /* sd_fat disk-read callback: read `count` consecutive 512-B sectors via sd_gd32. */
 static int sd_disk_read(uint32_t sector, uint8_t *buf, uint32_t count)
 {
@@ -242,6 +250,64 @@ static int sd_disk_read(uint32_t sector, uint8_t *buf, uint32_t count)
     return SD_ERR_CMD;
   }
   return sd_read_blocks(sector, buf, count);
+}
+
+/* ---- Hard-fault observability (owner bench 2026-12-14: card-present boot
+   lockup, totally silent). The startup's weak HardFault_Handler aliases
+   Default_Handler — a `b .` infinite loop — so ANY fault looked like a dead
+   panel: no serial, no buttons, the mount watchdog irrelevant. This strong
+   override (the same weak-alias pattern the stepper/USART/EXTI ISRs use) prints
+   the ARMv7-M fault-status registers + the stacked PC/LR over the polled
+   (fault-safe) UART, then halts. CFSR decodes the fault type (instruction/place
+   bus error, usage, mem-manage); BFAR is the faulting data address; PC is the
+   faulting instruction — one bench capture pinpoints a bad access. ---- */
+#define SCB_CFSR  (*(volatile uint32_t *)0xE000ED28UL)  /* Config Fault Status   */
+#define SCB_HFSR  (*(volatile uint32_t *)0xE000ED2CUL)  /* Hard Fault Status      */
+#define SCB_MMAR  (*(volatile uint32_t *)0xE000ED34UL)  /* Mem Manage Addr Reg    */
+#define SCB_BFAR  (*(volatile uint32_t *)0xE000ED38UL)  /* Bus Fault Addr Reg     */
+
+static void fault_put_hex32(uint32_t v)
+{
+  for (int i = 7; i >= 0; i--) {
+    uart1_send_byte(k_hex[(v >> (uint32_t)(i * 4)) & 0xFu]);
+  }
+}
+
+/* Stacked exception frame layout: R0,R1,R2,R3,R12,LR,PC,xPSR -> PC = frame[6]. */
+__attribute__((used))
+static void hard_fault_report(const uint32_t *frame)
+{
+  uart1_send_string("\r\n[FAULT] HARDFAULT\r\n");
+  uart1_send_string(" CFSR="); fault_put_hex32(SCB_CFSR);
+  uart1_send_string(" HFSR="); fault_put_hex32(SCB_HFSR);
+  uart1_send_string(" BFAR="); fault_put_hex32(SCB_BFAR);
+  uart1_send_string(" MMAR="); fault_put_hex32(SCB_MMAR);
+  uart1_send_string("\r\n PC="); fault_put_hex32(frame ? frame[6] : 0u);
+  uart1_send_string(" LR=");  fault_put_hex32(frame ? frame[5] : 0u);
+  uart1_send_string("\r\n[FAULT] halted\r\n");
+  while (1) { __asm volatile ("wfi"); }
+}
+
+__attribute__((naked)) void HardFault_Handler(void)
+{
+  /* EXC_RETURN bit2: 0 -> fault frame on MSP (thread mode), 1 -> on PSP. */
+  __asm volatile (
+    "tst   lr, #4\n"
+    "ite   eq\n"
+    "mrseq r0, msp\n"
+    "mrsne r0, psp\n"
+    "b     hard_fault_report\n"
+  );
+}
+
+/* Decimal printer for the [sd] geometry markers (newlib-nano has no %u). */
+static void sd_send_u32(uint32_t v)
+{
+  char b[10];
+  uint8_t n = 0;
+  if (v == 0u) { uart1_send_byte('0'); return; }
+  while (v != 0u && n < (uint8_t)sizeof(b)) { b[n++] = (char)('0' + (v % 10u)); v /= 10u; }
+  while (n != 0u) { uart1_send_byte(b[--n]); }
 }
 
 /* sd_run engine callbacks (features/sd_run injects these). */
@@ -306,7 +372,14 @@ static bool sd_mount_and_list(void)
     uart1_send_string("[sd] card present but no FAT (mount failed)\r\n");
     ok = false;
   } else {
-    uart1_send_string("[sd] root list begin\r\n");
+    /* Geometry markers: if the root walk still misbehaves, these show the parsed
+       BPB (FAT type, root cluster, sectors/cluster, sector size) so a capture
+       distinguishes a bogus-FAT walk from a driver fault. */
+    uart1_send_string("[sd] fat ok: type="); sd_send_u32(g_fs.fat_type);
+    uart1_send_string(" root=");            sd_send_u32(g_fs.root_cluster);
+    uart1_send_string(" spc=");             sd_send_u32(g_fs.sectors_per_cluster);
+    uart1_send_string(" ss=");              sd_send_u32(g_fs.sector_size);
+    uart1_send_string("\r\n[sd] root list begin\r\n");
     if (sdfat_list_root(&g_fs, sd_enum_cb, NULL) != 0) {
       uart1_send_string("[sd] root enumeration failed\r\n");
       ok = false;
@@ -697,6 +770,16 @@ static void ui_idle_hook(void *user)
 
   if (g_ui.dirty) { ui_draw(&g_ui); }     /* event-driven redraw */
 
+  /* Deferred boot SD mount — run ONCE now that the panel is live (first draw
+     done). A fault/stall in the card-only FAT path can then no longer freeze the
+     boot (the reset loop + UI are already up). See g_sd_mount_pending. */
+  if (g_sd_mount_pending) {
+    g_sd_mount_pending = false;
+    uart1_send_string("[sd] deferred boot mount\r\n");
+    sd_mount_and_list();
+    refresh_status();   /* reflect sd_mounted + the file list in the next draw */
+  }
+
   if (g_ms - g_last_beat >= UI_BEAT_MS) {
     g_last_beat = g_ms;
     /* 1 Hz heartbeat: proves the UI clock is alive; mode + grbl state make
@@ -956,9 +1039,11 @@ void ui_machine_gd32_start(void)
      is present + FAT-formatted, its root files populate the panel's file browser;
      if not, the browser shows "No SD card" and the rest of the UI is unaffected.
      Placed after the idle hook is armed so a hot-plug re-mount can ride the hook
-     later; the boot mount itself runs inline here. */
-  sd_mount_and_list();
-  refresh_status();   /* re-push so the first draw reflects sd_mounted + the file list */
+     later. The boot mount itself is DEFERRED to the idle hook (g_sd_mount_pending):
+     running it inline here froze the MCU before grbl's reset loop on any fault in
+     the card-only FAT path (owner bench 2026-12-14: card-present splash lockup).
+     Deferring lets the panel come up first; the idle hook mounts once, live. */
+  g_sd_mount_pending = true;
 
   /* Probe-pin + invert-flag boot diagnostic (report #5 follow-up, 2026-12-14):
      board_heal_probe_invert() forces $6=1 for this board's resting-LOW probe
