@@ -395,24 +395,24 @@ static void status_draw(ui_t *ui)
   }
 }
 
-/* ---- the dynamic 4th hub tile (owner 2026-12-13; homed->Start 2026-12-14) --
-   The most likely next action is always on screen. Priority:
-     locked (status.alarm)  -> Unlock ($X recovery)
-     not homed              -> Home   ($H homing cycle)
-     homed                  -> Start  (SD browser / run, P3)
-   Owner bench 2026-12-14 (report #5 item 3): after homing the tile must offer
-   the SD job-start action, not sit on "Home". SD *detection* is a P3 seam
-   (sd_inserted is always false in v1), so the tile shows Start whenever homed;
-   the SD icon on the tile carries the "from card" meaning. Wiring real card
-   detect (show Start only with a card present) is a P3 follow-up. The glue
-   tracks status.homed (best-effort). */
+/* ---- the dynamic 4th hub tile (owner 2026-12-15 priority spec) -----------
+   The most useful next action is always on screen. Priority (owner, exact):
+     locked / alarm (status.alarm)  -> Unlock ($X ack; e-stop + limits
+                                       auto-clear, so Unlock is the recovery)
+     not homed                      -> Home   ($H homing cycle)
+     homed + no alarm + SD present  -> Start  (SD card browse)
+     else (homed, no card)          -> Home   (re-home is the useful action;
+                                       SD browse needs a card)
+   The SD branch gates on status.sd_inserted (the glue feeds the real card
+   state, ui_machine_gd32 refresh_status: m.sd_inserted = g_sd_mounted). */
 typedef enum { P_CTX_UNLOCK = 0, P_CTX_HOME, P_CTX_START } p_ctx_action_t;
 
 static p_ctx_action_t p_menu_context(const ui_t *ui)
 {
   if (ui->status.alarm)  return P_CTX_UNLOCK;
   if (!ui->status.homed) return P_CTX_HOME;
-  return P_CTX_START;
+  if (ui->status.sd_inserted) return P_CTX_START;
+  return P_CTX_HOME;
 }
 
 static const char *p_ctx_label(p_ctx_action_t ctx)
@@ -915,10 +915,12 @@ static void prepare_activate(ui_t *ui)
       break;
     }
     case P_PREP_HOME: {
-      /* Context-aware (mirrors the MENU hub's context tile, report #5 item 3):
-         homed -> "SD Card" opens the SD browser (the job-start path); not homed
-         -> Home runs the $H homing cycle. Owner 2026-12-14. */
-      if (ui->status.homed) {
+      /* Context-aware (mirrors the MENU hub's context tile, owner 2026-12-15
+         priority spec): homed + SD present -> "SD Card" opens the SD browser
+         (the job-start path); otherwise (not homed, or homed but no card) ->
+         "Home" runs the $H homing cycle. The SD branch gates on sd_inserted
+         (the glue feeds the real card state). */
+      if (ui->status.homed && ui->status.sd_inserted) {
         ui->mode  = UI_MODE_FILE;
         ui->dirty = true;
         break;
@@ -983,10 +985,10 @@ static void prepare_draw(ui_t *ui)
   for (uint8_t i = 0; i < P_PREP_COUNT; i++) { labels[i] = k_prepare_labels[i]; }
   labels[P_PREP_SPINDLE] = g_panel.spindle_on ? "Spindle ON" : "Spindle --";
   /* The Home item is context-aware (mirrors the MENU hub's context tile,
-     report #5 item 3): not homed -> "Home" ($H); homed -> "SD Card" (opens the
-     SD browser, the job-start path). Owner 2026-12-14: after homing the menu
-     must offer SD card use, not sit on "Home". */
-  labels[P_PREP_HOME] = ui->status.homed ? "SD Card" : "Home";
+     owner 2026-12-15 priority spec): not homed OR (homed but no card) -> "Home"
+     ($H); homed + SD present -> "SD Card" (opens the SD browser, the job-start
+     path). The SD branch gates on sd_inserted (real card state). */
+  labels[P_PREP_HOME] = (ui->status.homed && ui->status.sd_inserted) ? "SD Card" : "Home";
   p_draw_list(ui, g_panel.prepare_cursor, labels, P_PREP_COUNT, 15);
 }
 

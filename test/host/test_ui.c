@@ -543,27 +543,31 @@ int main(void)
     check(ui_mode(&g_ui) == UI_MODE_FILE,
           "context tile (homed + SD) opens SD browser");
   }
-  /* (c) homed, no SD -> context is STILL Start (owner 2026-12-14, report #5
-         item 3: the tile offers the SD job-start action whenever homed; SD
-         *detection* is a P3 seam, so sd_inserted no longer gates the tile).
-         Activation opens the SD browser, same as (b). */
+  /* (c) homed, NO SD -> context is Home (owner 2026-12-15 priority spec: SD
+         browse requires a card present; with no card the useful action is
+         re-home). Activation emits HOME, stays on MENU. */
   fresh_ui();
   press(&g_ui, KEY_SELECT);            /* STATUS -> MENU */
   {
     ui_status_t cs;
     memset(&cs, 0, sizeof(cs));
-    cs.homed = true;                   /* sd_inserted stays false */
+    cs.homed = true;                   /* no card -> context tile = Home */
     ui_set_status(&g_ui, &cs);
     g_text_dump[0] = '\0';
     ui_draw(&g_ui);
-    check(strstr(g_text_dump, "Start") != NULL,
-          "context tile (homed, no SD) shows Start");
+    check(strstr(g_text_dump, "Home") != NULL,
+          "context tile (homed, no SD) shows Home");
+    check(strstr(g_text_dump, "Start") == NULL,
+          "context tile (homed, no SD) does not show Start");
     press(&g_ui, KEY_SELECT);          /* -> Prep */
     press(&g_ui, KEY_SELECT);          /* -> Set  */
     press(&g_ui, KEY_SELECT);          /* -> Context */
+    g_nrec = 0;
     press(&g_ui, KEY_BACK);            /* ENTER on Context */
-    check(ui_mode(&g_ui) == UI_MODE_FILE,
-          "context tile (homed, no SD) opens SD browser");
+    check(g_nrec == 1 && g_recs[0].kind == UI_ACTION_HOME,
+          "context tile (homed, no SD) emits HOME");
+    check(ui_mode(&g_ui) == UI_MODE_MENU,
+          "context tile (homed, no SD) stays on MENU");
   }
 
   /* ---- PREPARE Home item is context-aware (owner 2026-12-14, mirrors the
@@ -575,7 +579,8 @@ int main(void)
   {
     ui_status_t cs;
     memset(&cs, 0, sizeof(cs));
-    cs.homed = true;
+    cs.homed       = true;
+    cs.sd_inserted = true;             /* homed + SD -> Home slot offers SD Card */
     ui_set_status(&g_ui, &cs);
     press(&g_ui, KEY_SELECT);          /* Jog -> Prepare */
     press(&g_ui, KEY_BACK);            /* ENTER on Prepare -> PREPARE (cursor Spindle) */
@@ -786,6 +791,7 @@ int main(void)
     memset(&fs, 0, sizeof(fs));
     fs.homed = true;
     fs.sd_mounted = true;
+    fs.sd_inserted  = true;            /* card present -> context tile = Start */
     ui_set_status(&g_ui, &fs);
     press(&g_ui, KEY_SELECT);            /* STATUS -> MENU */
     press(&g_ui, KEY_SELECT); press(&g_ui, KEY_SELECT); press(&g_ui, KEY_SELECT);
@@ -806,6 +812,7 @@ int main(void)
     memset(&fs, 0, sizeof(fs));
     fs.homed = true;
     fs.sd_mounted = true;
+    fs.sd_inserted  = true;            /* card present -> context tile = Start */
     ui_set_status(&g_ui, &fs);
     press(&g_ui, KEY_SELECT);            /* STATUS -> MENU */
     press(&g_ui, KEY_SELECT); press(&g_ui, KEY_SELECT); press(&g_ui, KEY_SELECT);
@@ -827,6 +834,7 @@ int main(void)
     memset(&fs, 0, sizeof(fs));
     fs.homed = true;
     fs.sd_mounted = true;
+    fs.sd_inserted  = true;            /* card present -> context tile = Start */
     fs.sd_file_size = 2048;
     ui_set_status(&g_ui, &fs);
     press(&g_ui, KEY_SELECT);            /* STATUS -> MENU */
@@ -852,6 +860,7 @@ int main(void)
     memset(&fs, 0, sizeof(fs));
     fs.homed = true;
     fs.sd_mounted = true;
+    fs.sd_inserted  = true;            /* card present -> context tile = Start */
     ui_set_status(&g_ui, &fs);
     press(&g_ui, KEY_SELECT); press(&g_ui, KEY_SELECT);
     press(&g_ui, KEY_SELECT); press(&g_ui, KEY_SELECT);
@@ -864,7 +873,8 @@ int main(void)
     check(ui_mode(&g_ui) == UI_MODE_FILE, "confirm: Back returns to FILE");
   }
 
-  /* ---- Browser gating: sd_mounted=false -> no emit ---- */
+  /* ---- Browser gating: sd_mounted=false -> no emit (force FILE mode; the
+         context tile shows Home with no card, so the gate is the point here) ---- */
   fresh_ui();
   {
     const char *files[] = { "A.GCO" };
@@ -874,10 +884,7 @@ int main(void)
     fs.homed = true;
     fs.sd_mounted = false;
     ui_set_status(&g_ui, &fs);
-    press(&g_ui, KEY_SELECT);            /* STATUS -> MENU */
-    press(&g_ui, KEY_SELECT); press(&g_ui, KEY_SELECT); press(&g_ui, KEY_SELECT);
-    press(&g_ui, KEY_BACK);              /* -> FILE */
-    check(ui_mode(&g_ui) == UI_MODE_FILE, "gating: in FILE mode");
+    g_ui.mode = UI_MODE_FILE;          /* force FILE (gate test, not navigation) */
     g_nrec = 0;
     press(&g_ui, KEY_BACK);              /* ENTER — should NOT emit */
     check(g_nrec == 0, "gating: ENTER with sd_mounted=false emits nothing");
@@ -893,6 +900,7 @@ int main(void)
     memset(&fs, 0, sizeof(fs));
     fs.homed = true;
     fs.sd_mounted = true;
+    fs.sd_inserted  = true;            /* card present -> context tile = Start */
     fs.alarm = true;
     ui_set_status(&g_ui, &fs);
     press(&g_ui, KEY_SELECT);            /* STATUS -> MENU */
@@ -914,6 +922,7 @@ int main(void)
     memset(&fs, 0, sizeof(fs));
     fs.homed = true;
     fs.sd_mounted = true;
+    fs.sd_inserted  = true;            /* card present -> context tile = Start */
     ui_set_status(&g_ui, &fs);
     press(&g_ui, KEY_SELECT);
     press(&g_ui, KEY_SELECT); press(&g_ui, KEY_SELECT); press(&g_ui, KEY_SELECT);
@@ -931,10 +940,9 @@ int main(void)
     memset(&fs, 0, sizeof(fs));
     fs.homed = true;
     fs.sd_mounted = false;
+    fs.sd_inserted = false;             /* no card -> "No SD card" */
     ui_set_status(&g_ui, &fs);
-    press(&g_ui, KEY_SELECT);
-    press(&g_ui, KEY_SELECT); press(&g_ui, KEY_SELECT); press(&g_ui, KEY_SELECT);
-    press(&g_ui, KEY_BACK);              /* -> FILE */
+    g_ui.mode = UI_MODE_FILE;          /* force FILE (render test, not navigation) */
     g_text_dump[0] = '\0';
     ui_draw(&g_ui);
     check(strstr(g_text_dump, "No SD card") != NULL, "browser no-card: 'No SD card'");
@@ -949,6 +957,7 @@ int main(void)
     memset(&fs, 0, sizeof(fs));
     fs.homed = true;
     fs.sd_mounted = true;
+    fs.sd_inserted  = true;            /* card present -> context tile = Start */
     ui_set_status(&g_ui, &fs);
     press(&g_ui, KEY_SELECT);
     press(&g_ui, KEY_SELECT); press(&g_ui, KEY_SELECT); press(&g_ui, KEY_SELECT);
@@ -972,6 +981,7 @@ int main(void)
     memset(&fs, 0, sizeof(fs));
     fs.homed = true;
     fs.sd_mounted = true;
+    fs.sd_inserted  = true;            /* card present -> context tile = Start */
     fs.sd_file_size = 1536;
     ui_set_status(&g_ui, &fs);
     press(&g_ui, KEY_SELECT);
@@ -1008,6 +1018,7 @@ int main(void)
     memset(&fs, 0, sizeof(fs));
     fs.homed = true;
     fs.sd_mounted = true;
+    fs.sd_inserted  = true;            /* card present -> context tile = Start */
     ui_set_status(&g_ui, &fs);
     press(&g_ui, KEY_SELECT);
     press(&g_ui, KEY_SELECT); press(&g_ui, KEY_SELECT); press(&g_ui, KEY_SELECT);
@@ -1043,6 +1054,7 @@ int main(void)
     memset(&fs, 0, sizeof(fs));
     fs.homed = true;
     fs.sd_mounted = true;
+    fs.sd_inserted  = true;            /* card present -> context tile = Start */
     ui_set_status(&g_ui, &fs);
     press(&g_ui, KEY_SELECT);
     press(&g_ui, KEY_SELECT); press(&g_ui, KEY_SELECT); press(&g_ui, KEY_SELECT);
