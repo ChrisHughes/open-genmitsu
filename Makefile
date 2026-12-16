@@ -64,9 +64,17 @@ BOARD_DIR := hal/board/3018_prover_v2
 #     FW_VARIANT_FLAGS=-DBOARD_AIR_ASSIST_RELAY_REVERSE=1
 FW_VARIANT_FLAGS ?=
 
-ARM_FLAGS := -mcpu=cortex-m3 -mthumb -Os -std=gnu11 \
+# Base compile flags. The compile-only probes (size/stepper/spindle/serial/eeprom)
+# use the *_PROBE variants below: they run `size` on their .o, which needs real
+# machine text — LTO objects carry GIMPLE IR and `size` would misreport them (~0).
+ARM_FLAGS_PROBE := -mcpu=cortex-m3 -mthumb -Os -std=gnu11 \
              -Ihal/gd32f103/avr_compat -Ihal/gd32f103 -I$(BOARD_DIR) -Igrbl/grbl \
              -include cpu_map_gd32.h $(FW_VARIANT_FLAGS)
+# Size optimizations for linked images (owner 2026-12-15): LTO + per-function /
+# per-data sections, so --gc-sections + LTO dead-code elimination reclaim unused
+# code across translation units. Firmware image only — never the compile-only probes.
+FW_SIZE_FLAGS := -flto -ffunction-sections -fdata-sections
+ARM_FLAGS := $(ARM_FLAGS_PROBE) $(FW_SIZE_FLAGS)
 
 # Diagnostic build flags — empty in release, so release objects are byte-identical.
 #   FW_RT_FLAG : -DDBG_RATE_TRACE for the port surface (serial/stepper) — the
@@ -294,7 +302,7 @@ test: build/test_air_assist build/test_gpio_pure build/test_cpu_map build/test_s
 # ---- ARM core size probe (compile-only; validates the lean budget) ----
 build/size/%.o: grbl/grbl/%.c $(GRBL_HDRS) $(HAL_HDRS)
 	@mkdir -p build/size
-	$(CC_ARM) $(ARM_FLAGS) -c $< -o $@
+	$(CC_ARM) $(ARM_FLAGS_PROBE) -c $< -o $@
 
 size: $(GRBL_CORE_OBJS)
 	@echo "== grbl 1.1h core compiled for Cortex-M3 (-Os) =="
@@ -312,7 +320,7 @@ size: $(GRBL_CORE_OBJS)
 # planner/system/settings globals) link in M2(c) with the full port surface.
 build/size/stepper_gd32.o: hal/gd32f103/stepper_gd32.c $(GRBL_HDRS) $(HAL_HDRS) $(BOARD_HDRS)
 	@mkdir -p build/size
-	$(CC_ARM) $(ARM_FLAGS) -c $< -o $@
+	$(CC_ARM) $(ARM_FLAGS_PROBE) -c $< -o $@
 
 stepper: build/size/stepper_gd32.o
 	@echo "== native stepper engine (M2(b)) compiled for Cortex-M3 (-Os) =="
@@ -328,14 +336,15 @@ stepper: build/size/stepper_gd32.o
 # API it implements links with the stepper + port surface.
 build/size/spindle_gd32.o: hal/gd32f103/spindle_gd32.c $(GRBL_HDRS) $(HAL_HDRS) $(BOARD_HDRS)
 	@mkdir -p build/size
-	$(CC_ARM) $(ARM_FLAGS) -c $< -o $@
+	$(CC_ARM) $(ARM_FLAGS_PROBE) -c $< -o $@
 
 # grbl-free hardware layer: port-layer flags only (no grbl force-include).
-SPINDLE_HW_FLAGS := -mcpu=cortex-m3 -mthumb -Os -std=gnu11 -g \
+SPINDLE_HW_FLAGS_PROBE := -mcpu=cortex-m3 -mthumb -Os -std=gnu11 -g \
                     -Ihal/gd32f103 -I$(BOARD_DIR)
+SPINDLE_HW_FLAGS := $(SPINDLE_HW_FLAGS_PROBE) $(FW_SIZE_FLAGS)
 build/size/spindle_hw_gd32.o: hal/gd32f103/spindle_hw_gd32.c $(HAL_HDRS) $(BOARD_HDRS)
 	@mkdir -p build/size
-	$(CC_ARM) $(SPINDLE_HW_FLAGS) -c $< -o $@
+	$(CC_ARM) $(SPINDLE_HW_FLAGS_PROBE) -c $< -o $@
 
 spindle: build/size/spindle_gd32.o build/size/spindle_hw_gd32.o
 	@echo "== native spindle driver (M2(c)/A19) compiled for Cortex-M3 (-Os) =="
@@ -350,7 +359,7 @@ spindle: build/size/spindle_gd32.o build/size/spindle_hw_gd32.o
 # vector table. uart1_init (reused) lives in uart_gd32f103.c (port-layer flags).
 build/size/serial_gd32.o: hal/gd32f103/serial_gd32.c $(GRBL_HDRS) $(HAL_HDRS) $(BOARD_HDRS)
 	@mkdir -p build/size
-	$(CC_ARM) $(ARM_FLAGS) -c $< -o $@
+	$(CC_ARM) $(ARM_FLAGS_PROBE) -c $< -o $@
 
 serial: build/size/serial_gd32.o
 	@echo "== host-serial port (M2(c)) compiled for Cortex-M3 (-Os) =="
@@ -363,14 +372,15 @@ serial: build/size/serial_gd32.o
 # with port-layer flags + -Igrbl/grbl, NOT the cpu_map_gd32.h force-include
 # (neither file uses the pin map). COMPILE-ONLY: eeprom_gd32_init/commit are
 # wired by main in task_0006.
-EEPROM_FLAGS := -mcpu=cortex-m3 -mthumb -Os -std=gnu11 -g -Ihal/gd32f103 -I$(BOARD_DIR) -Igrbl/grbl
+EEPROM_FLAGS_PROBE := -mcpu=cortex-m3 -mthumb -Os -std=gnu11 -g -Ihal/gd32f103 -I$(BOARD_DIR) -Igrbl/grbl
+EEPROM_FLAGS := $(EEPROM_FLAGS_PROBE) $(FW_SIZE_FLAGS)
 build/size/eeprom_gd32.o: hal/gd32f103/eeprom_gd32.c $(GRBL_HDRS) $(HAL_HDRS) $(BOARD_HDRS)
 	@mkdir -p build/size
-	$(CC_ARM) $(EEPROM_FLAGS) -c $< -o $@
+	$(CC_ARM) $(EEPROM_FLAGS_PROBE) -c $< -o $@
 
 build/size/flash_gd32.o: hal/gd32f103/flash_gd32.c $(HAL_HDRS) $(BOARD_HDRS)
 	@mkdir -p build/size
-	$(CC_ARM) $(EEPROM_FLAGS) -c $< -o $@
+	$(CC_ARM) $(EEPROM_FLAGS_PROBE) -c $< -o $@
 
 eeprom: build/size/eeprom_gd32.o build/size/flash_gd32.o
 	@echo "== settings/EEPROM persistence (M2(c), spec 08 §4) compiled for Cortex-M3 (-Os) =="
@@ -689,13 +699,13 @@ FW_OBJS := $(PORT_FW_OBJS) $(SURFACE_FW_OBJS) $(FW_BUILD)/main_gd32.o \
 # same group as the boot/uart/gpio layer).
 $(FW_BUILD)/mpg.o: features/mpg/mpg.c features/mpg/mpg.h
 	@mkdir -p $(FW_BUILD)
-	$(CC_ARM) -mcpu=cortex-m3 -mthumb -Os -std=gnu11 -g -Ifeatures/mpg -c $< -o $@
+	$(CC_ARM) -mcpu=cortex-m3 -mthumb -Os -std=gnu11 -g -Ifeatures/mpg $(FW_SIZE_FLAGS) -c $< -o $@
 
 $(FW_BUILD)/mpg_gd32.o: hal/gd32f103/mpg_gd32.c hal/gd32f103/mpg_gd32.h \
                         features/mpg/mpg.h $(HAL_HDRS) $(BOARD_HDRS)
 	@mkdir -p $(FW_BUILD)
 	$(CC_ARM) -mcpu=cortex-m3 -mthumb -Os -std=gnu11 -g \
-	  -Ihal/gd32f103 -I$(BOARD_DIR) -Ifeatures/mpg -c $< -o $@
+	  -Ihal/gd32f103 -I$(BOARD_DIR) -Ifeatures/mpg $(FW_SIZE_FLAGS) -c $< -o $@
 
 # grbl core: grbl headers + cpu_map_gd32.h force-include (as the `size` probe).
 $(GRBL_FW_OBJS): $(FW_BUILD)/%.o: grbl/grbl/%.c $(GRBL_HDRS) $(HAL_HDRS) $(BOARD_HDRS)
@@ -761,7 +771,7 @@ $(FW_BUILD)/air_assist_gd32.o: hal/gd32f103/air_assist_gd32.c hal/gd32f103/air_a
 # air_assist_gd32 (the PA11 binding) can call air_assist_apply.
 $(FW_BUILD)/air_assist.o: features/air_assist.c features/air_assist.h
 	@mkdir -p $(FW_BUILD)
-	$(CC_ARM) -mcpu=cortex-m3 -mthumb -Os -std=gnu11 -g -Ifeatures -c $< -o $@
+	$(CC_ARM) -mcpu=cortex-m3 -mthumb -Os -std=gnu11 -g -Ifeatures $(FW_SIZE_FLAGS) -c $< -o $@
 
 # ---- panel UI objects (panel milestone: the firmware image IS the panel console) ----
 # Two flag groups, mirroring the per-image compile probes:
@@ -775,7 +785,8 @@ $(FW_BUILD)/air_assist.o: features/air_assist.c features/air_assist.h
 # glue reports sd_inserted = false (the uitest harness keeps the real probe).
 UI_FLAGS := -mcpu=cortex-m3 -mthumb -Os -std=gnu11 -g \
             -Ihal/gd32f103 -I$(BOARD_DIR) -Idrivers/st7735 \
-            -Ifeatures -Ifeatures/ui -Ifeatures/ui_panel3018 -Ifeatures/ui_adapter -Ifeatures/motion_gate
+            -Ifeatures -Ifeatures/ui -Ifeatures/ui_panel3018 -Ifeatures/ui_adapter -Ifeatures/motion_gate \
+            $(FW_SIZE_FLAGS)
 UI_MACHINE_FLAGS := $(ARM_FLAGS) -Ifeatures -Ifeatures/ui -Ifeatures/ui_adapter -Ifeatures/ui_panel3018 -Ifeatures/mpg -Ifeatures/motion_gate -Ifeatures/sd_run -Idrivers/sd_fat
 # (UI_FW_OBJS is defined up with the other FW object lists — FW_OBJS expands
 #  immediately, so the list must exist before it.)
@@ -847,24 +858,24 @@ $(FW_BUILD)/ui_machine_gd32.o: hal/gd32f103/ui_machine_gd32.c $(GRBL_HDRS) $(HAL
 # flags (-Ihal/gd32f103 -I$(BOARD_DIR) -Idrivers/sd_fat).
 $(FW_BUILD)/sd_run.o: features/sd_run/sd_run.c features/sd_run/sd_run.h
 	@mkdir -p $(FW_BUILD)
-	$(CC_ARM) -mcpu=cortex-m3 -mthumb -Os -std=gnu11 -g -Ifeatures/sd_run -c $< -o $@
+	$(CC_ARM) -mcpu=cortex-m3 -mthumb -Os -std=gnu11 -g -Ifeatures/sd_run $(FW_SIZE_FLAGS) -c $< -o $@
 
 $(FW_BUILD)/sd_fat.o: drivers/sd_fat/sd_fat.c drivers/sd_fat/sd_fat.h
 	@mkdir -p $(FW_BUILD)
-	$(CC_ARM) -mcpu=cortex-m3 -mthumb -Os -std=gnu11 -g -Idrivers/sd_fat -c $< -o $@
+	$(CC_ARM) -mcpu=cortex-m3 -mthumb -Os -std=gnu11 -g -Idrivers/sd_fat $(FW_SIZE_FLAGS) -c $< -o $@
 
 $(FW_BUILD)/sd_gd32.o: hal/gd32f103/sd_gd32.c hal/gd32f103/sd_gd32.h hal/gd32f103/spi_gd32.h \
                        $(HAL_HDRS) $(BOARD_HDRS)
 	@mkdir -p $(FW_BUILD)
-	$(CC_ARM) -mcpu=cortex-m3 -mthumb -Os -std=gnu11 -g -Ihal/gd32f103 -I$(BOARD_DIR) -c $< -o $@
+	$(CC_ARM) -mcpu=cortex-m3 -mthumb -Os -std=gnu11 -g -Ihal/gd32f103 -I$(BOARD_DIR) $(FW_SIZE_FLAGS) -c $< -o $@
 
 $(FW_BUILD)/startup_gd32f103.o: hal/gd32f103/startup_gd32f103.s
 	@mkdir -p $(FW_BUILD)
-	$(CC_ARM) $(SPINDLE_HW_FLAGS) -c $< -o $@
+	$(CC_ARM) $(SPINDLE_HW_FLAGS_PROBE) -c $< -o $@
 
 $(FW_BUILD)/firmware.elf: $(FW_OBJS) $(FW_LDS)
 	@mkdir -p $(FW_BUILD)
-	$(CC_ARM) -mcpu=cortex-m3 -mthumb -T$(FW_LDS) $(FW_OBJS) --specs=nano.specs -lm \
+	$(CC_ARM) -mcpu=cortex-m3 -mthumb -T$(FW_LDS) $(FW_OBJS) --specs=nano.specs -lm -flto \
 	  -Wl,--gc-sections -Wl,-Map,$(FW_BUILD)/firmware.map -Wl,--print-memory-usage -o $@
 	$(OBJCOPY_ARM) -O binary $@ $(FW_BUILD)/firmware.bin
 	$(SZ_ARM) $@

@@ -21,7 +21,7 @@
 #include "board_config.h"
 #include "adc_gd32.h"
 
-void delay_ms(uint32_t ms);   /* weak, system_gd32f103.c */
+void delay_ms(uint16_t ms);   /* weak, system_gd32f103.c; uint16_t = grbl nuts_bolts.h (LTO ODR match) */
 
 #define KEY_PORT  ((gpio_port_t)BOARD_KEY_ADC_PORT)
 #define KEY_PIN   BOARD_KEY_ADC_PIN

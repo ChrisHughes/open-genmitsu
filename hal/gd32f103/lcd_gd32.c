@@ -18,8 +18,9 @@
 #include "lcd_gd32.h"
 
 /* SysTick millisecond delay (weak, system_gd32f103.c) — same extern pattern the
-   bench test mains use. */
-void delay_ms(uint32_t ms);
+   bench test mains use. uint16_t matches grbl's nuts_bolts.h declaration (a
+   uint32_t here is an LTO -Wlto-type-mismatch against the strong grbl def). */
+void delay_ms(uint16_t ms);
 
 #define LCD_PORT    ((gpio_port_t)BOARD_LCD_PORT)
 #define LCD_CS_PIN  BOARD_LCD_CS_PIN

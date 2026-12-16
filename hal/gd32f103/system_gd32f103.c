@@ -82,8 +82,11 @@ void og_systick_delay_ms(uint32_t ms)
 /* Weak: the firmware link also pulls grbl's strong nuts_bolts delay_ms (same
    timing: it loops _delay_ms(1) -> og_systick_delay_ms), which then wins and
    this wrapper is dropped; the banner/iotest images have no nuts_bolts.o, so
-   they keep using it. */
-__attribute__((weak)) void delay_ms(uint32_t ms)
+   they keep using it. Signature matches grbl's nuts_bolts.h uint16_t EXACTLY —
+   a uint32_t here is an ODR mismatch that LTO flags (-Wlto-type-mismatch,
+   "code may be misoptimized"). Every caller passes a small value (<=1000 ms;
+   stepper_idle_lock_time is a uint8), so uint16_t is lossless. */
+__attribute__((weak)) void delay_ms(uint16_t ms)
 {
   og_systick_delay_ms(ms);
 }
