@@ -901,6 +901,17 @@ static void on_action(void *user, const ui_action_t *a)
     uart1_send_string("[act] home dropped: E-stop held\r\n");
     return;
   }
+  /* Latch "homing commanded" at command time (owner bench 2026-12-15: the Home
+     tile never flipped to SD after $H). refresh_status's HOMING-edge detector
+     can NOT see STATE_HOMING: the UI idle hook only runs from grbl's serial_read
+     idle spin (serial_gd32.c, ring-empty branch), and $H blocks synchronously in
+     mc_homing_cycle (system.c), so the edge is never sampled and g_homed never
+     latched. Marking it here — before the $H line is injected — lets the next
+     refresh_status (once $H ends and the idle hook resumes) complete the latch.
+     E-stop-dropped HOME returns above, so this only arms for a $H that will run. */
+  if (a->kind == UI_ACTION_HOME) {
+    g_homing_seen = true;
+  }
 
   /* Unlock diagnostics (owner bench 2026-12-13, finding 4): the alarm banner's
      OK now maps to UNLOCK ($X — grbl 1.1h's real alarm-lock release, system.c
