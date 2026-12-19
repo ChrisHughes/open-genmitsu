@@ -94,13 +94,18 @@ static void test_monotonic_sweep(void)
   for (float rpm = 0.0f; rpm <= 10000.0f; rpm += 1.0f) {
     uint8_t pwm = spindle_gd32_rpm_to_pwm(rpm, 0.0f, 10000.0f, 100, &eff);
     if (pwm < prev_pwm) { mono_ok = 0; }
-    if (pwm > SPINDLE_PWM_MAX_VALUE) { bounds_ok = 0; }
+    /* pwm is uint8_t, so the 0..MAX ceiling is enforced by the type itself
+       (a `pwm > SPINDLE_PWM_MAX_VALUE` compare is a static tautology that
+       GCC -Wtype-limits + -Werror rejects — CI). The runtime-meaningful
+       bound is the MIN floor: any non-OFF pwm must be >= SPINDLE_PWM_MIN_VALUE
+       (grbl's contract: OFF or within [MIN, MAX]). */
+    if (pwm != SPINDLE_PWM_OFF_VALUE && pwm < SPINDLE_PWM_MIN_VALUE) { bounds_ok = 0; }
     if (eff < prev_eff) { mono_ok = 0; }   /* eff_rpm also non-decreasing */
     prev_pwm = pwm;
     prev_eff = eff;
   }
   CHECK(mono_ok, "PWM + eff_rpm non-decreasing over 0..rpm_max");
-  CHECK(bounds_ok, "PWM within [0, MAX]");
+  CHECK(bounds_ok, "PWM = OFF or >= MIN floor (ceiling via uint8_t type)");
 }
 
 /* grbl 0-255 PWM -> TIM1 CCR1 0-999. */
