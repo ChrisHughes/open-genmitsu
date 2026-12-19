@@ -79,8 +79,12 @@ static uint32_t  p_other_sig;          /* its packed render inputs (non-WPos)   
 
 /* Scratch for GCODE actions. The action seam documents that ui_action_t.gcode
    is only valid during the callback; the HAL adapter consumes it synchronously
-   (copies if it must persist). Single-panel firmware => one scratch is fine. */
-static char g_gcode[48];
+   (copies if it must persist). Single-panel firmware => one scratch is fine.
+   Sizing: the longest emitted line is the probe descent "G21 G91 G38.2 Z-<travel>
+   F<feed>" — 64 B keeps every snprintf provably truncation-free even under the
+   compiler's conservative worst case (GCC -Wformat-truncation computes 49 B max
+   from the literal + the two char[16] %s args; the actual output is ~24 B). */
+static char g_gcode[64];
 
 /* ---- SD file list (injected via ui_panel3018_set_files) ---- */
 static char     g_sd_files[UI_PANEL_SD_MAX][P_SD_NAME_LEN];
